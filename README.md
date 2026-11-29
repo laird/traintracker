@@ -531,8 +531,9 @@ Two GitHub workflows do all of it:
   release is never marked latest, so it doesn't interfere with firmware
   updates.
 
-  **Run it once by hand** to create the `timetables` release; until then,
-  trackers have no railroad timetables to download.
+  It also runs for every release tag, so the first release creates the
+  `timetables` release. Until one of these has run, trackers have no
+  railroad timetables or fonts to download.
 
 To regenerate timetables locally:
 
