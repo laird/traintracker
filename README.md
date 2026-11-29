@@ -422,6 +422,28 @@ pio device monitor               # log: each fetch, timetable and update check
 pio test -e native               # tests, on your computer
 ```
 
+**On Arch Linux / Omarchy:**
+
+```sh
+sudo pacman -S --needed git python-pipx
+pipx install platformio && pipx ensurepath   # then open a new terminal
+sudo usermod -aG uucp $USER                  # serial port access; log out and back in
+git clone https://github.com/laird/traintracker && cd traintracker
+pio run -e c3round -t upload                 # board on USB-C: shows up as /dev/ttyACM0
+```
+
+**Building on one machine, board plugged into another** (e.g. over
+Tailscale):
+* **Build where the board is:** the simplest way. `ssh nuc-1`, clone, and
+  `pio run -e c3round -t upload` there.
+* **Build elsewhere, flash over the network:** on the machine with the
+  board, run `esp_rfc2217_server.py -p 4000 /dev/ttyACM0`, which comes with
+  esptool. Then on the build machine run
+  `pio run -e c3round -t upload --upload-port rfc2217://nuc-1:4000`.
+* **No build at all:** use the release file and the browser flasher (see
+  [Installing the firmware](#installing-the-firmware)) in Chromium on the
+  machine with the board.
+
 Each build also writes a complete image, `.pio/build/<env>/traintracker-<env>.bin`,
 to flash at 0x0 (`tools/merge_firmware.py`).
 

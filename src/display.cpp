@@ -523,7 +523,7 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   d.setTextColor(fg, bg);
   d.setTextDatum(MC_DATUM);
   if (whole < 100) d.drawString(buf, cx, 60, 8);
-  else drawScaled(buf, 8, cx, 62, 128, fg);  // "2:15" is too wide for font 8: shrink it, same look
+  else drawScaled(buf, 8, cx, 66, 100, fg);  // "2:15" is too wide for font 8: shrink it, clear of the rim
   drawFit(urgencyShortMessage(whole, v.settings->timing), cx, 110, 4, widthFor(110, 20));
 
   // Bottom: this train; when it's red ("only if you run") and another is

@@ -184,7 +184,7 @@ def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wif
     if whole < 100:
         FONTS.draw(img, num, 80, 60, 8, fg, "MC")
     else:
-        draw_scaled(img, num, 8, 80, 62, 128, fg)
+        draw_scaled(img, num, 8, 80, 66, 100, fg)
     inset = 80 - RIM_INNER
     r = 80 - inset
     hw = lambda y: 0 if abs(y - 80) >= r else int(math.sqrt(r * r - (y - 80) ** 2))  # noqa: E731
