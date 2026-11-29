@@ -36,11 +36,13 @@ always agree.
 |---|---|---|---|
 | NYC | Metro-North | Hudson, Harlem, New Haven, New Canaan, Danbury, Waterbury | ✔ MTA feed |
 | NYC | Long Island Rail Road | all 12 branches | ✔ MTA feed |
-| NYC | NJ Transit | all 11 rail lines | timetable only* |
+| NYC | NJ Transit | all 11 rail lines | ✔ with your NJ Transit API login* |
 | Boston | MBTA Commuter Rail | all 14 lines, including CapeFLYER | ✔ MBTA V3 API |
 
-\*NJ Transit's live data needs a registered developer account. See
-"Adding NJ Transit live data" below.
+\*NJ Transit only gives live data to registered developers. Register (free)
+at [developer.njtransit.com](https://developer.njtransit.com/), then enter
+the user name and password on the setup page. Without them, NJ Transit runs
+on its timetable.
 
 **Boards:**
 * The default target is the **Waveshare ESP32-C3-LCD-0.71** (0.71" round,
@@ -131,7 +133,8 @@ every 3 minutes.
 
 ## How it works
 
-* **Live data:** fetched every 30 s; no API keys are needed.
+* **Live data:** fetched every 30 s. No API keys are needed, except NJ
+  Transit's login.
   * **Metro-North and LIRR:** the MTA's GTFS-realtime feeds (60–120 KB).
     `lib/traincore/gtfs_rt.cpp` decodes them as they stream in, without a
     protobuf library. It also reads the MTA extension for track and train
@@ -149,10 +152,13 @@ every 3 minutes.
 * **Timetables:** `lib/traincore/data/*.h` holds every departure from all
   548 stations, about 670 KB in flash, at 4 bytes per departure. They are
   used when live data is down, beyond the live data's horizon, and for NJ
-  Transit. They also fill the setup page's station lists and direction
+  Transit without a login. They also fill the setup page's station lists and direction
   labels.
 * **Time:** comes from NTP, or from the MTA feed's timestamp. Shown as
   EST/EDT, with daylight saving handled.
+* **HTTPS:** connections are verified against Mozilla's root certificates
+  (`certs/x509_crt_bundle.bin`, made by `tools/gen_ca_bundle.py`). This works
+  for any provider without pinning a particular certificate authority.
 * **Settings:** stored in flash (NVS). They survive power cuts and firmware
   updates.
 
@@ -239,13 +245,19 @@ python3 tools/gen_schedule.py mbta       # just one
 pio run -e c3round -t upload
 ```
 
-## Adding NJ Transit live data
+## NJ Transit live data
 
-NJ Transit publishes GTFS-realtime for rail only to registered developers
-([developer.njtransit.com](https://developer.njtransit.com/)). The decoder
-already handles GTFS-realtime. What's missing is NJ Transit's token login:
-it needs a username and password field on the setup page, plus a request
-for the token. If you register, it's a small addition.
+NJ Transit's RailData API ([API reference](https://raildata.njtransit.com/swagger/index.html))
+works in two steps:
+1. The tracker posts your login to `/api/GTFSRT/getToken` and gets a token
+   back.
+2. It sends that token to `/api/GTFSRT/getTripUpdates`, which returns
+   standard GTFS-realtime, decoded like the MTA feeds.
+
+The token is kept and reused. The tracker logs in again only when NJ
+Transit rejects it, and at most every 10 minutes. Your login stays on the
+device, never in the firmware. NJ Transit's terms don't allow redistributing
+its data from their servers, which is why each person uses their own login.
 
 ## Tests
 

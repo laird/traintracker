@@ -11,8 +11,10 @@ struct LiveData {
   char error[40] = "";   // last failure, "" if the last fetch worked
 };
 
-// Does this railroad have live data we can fetch? (NJ Transit's needs a
-// developer account, so it runs on its timetable.)
+// NJ Transit's live data needs the user's RailData API login (set at boot).
+void setNjtLogin(const char* user, const char* password);
+
+// Does this railroad have live data we can fetch (with the login we have)?
 bool hasLiveData(const NetData& net);
 
 // Download and decode live data (blocking, ~1-3 s). On success replaces

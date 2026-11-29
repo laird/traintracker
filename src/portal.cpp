@@ -85,6 +85,10 @@ button.link{background:none;color:var(--accent);width:auto;padding:4px 0;font-we
 <fieldset><legend>Train</legend>
 <label for="agency">Railroad</label><select id="agency" name="agency"></select>
 <div class="hint" id="agencyhint"></div>
+<div id="njt" style="display:none"><label for="nu">NJ Transit API user name</label>
+<input id="nu" name="njt_user" autocomplete="off" maxlength="47">
+<label for="np">NJ Transit API password</label><input id="np" name="njt_password" type="password" autocomplete="off" maxlength="63">
+<div class="hint">From your developer account at developer.njtransit.com. Optional: without it, NJ Transit runs on its timetable.</div></div>
 <label for="line">Line</label><select id="line" name="route"></select>
 <label for="stop">Station</label><select id="stop" name="stop"></select>
 <label class="radio"><input type="radio" name="dir" value="in"><span><span id="inlabel">Toward the city</span><small id="indest"></small></span></label>
@@ -111,13 +115,15 @@ function nets(list,cur){const s=$('net');s.innerHTML='';let found=false;
 function pickNet(){const v=$('net').value;$('ssid').style.display=v?'none':'block';if(v)$('ssid').value=v;
  const keep=D.cfg.hasPassword&&v===D.cfg.ssid;$('pw').placeholder=keep?'(unchanged)':'';$('pwhint').textContent=keep?'Leave blank to keep the saved password.':''}
 function agency(){const a=$('agency').value,info=D.agencies.find(x=>x[0]===a);
- $('agencyhint').textContent=info&&!info[3]?'Timetable only: '+info[1]+' live data needs a developer account.':'';
+ $('njt').style.display=a==='njt'?'block':'none';
+ $('agencyhint').textContent=a==='njt'?(D.cfg.hasNjtPassword?'Live data with your NJ Transit API account.':'Add your NJ Transit API login below for live data.'):'';
+ if(a==='njt'){$('nu').value=D.cfg.njtUser;$('np').placeholder=D.cfg.hasNjtPassword?'(unchanged)':''}
  fetch('/api/stations?agency='+a).then(r=>r.json()).then(d=>{S=d;const keep=first&&a===D.cfg.agency;
   $('line').innerHTML='';opt($('line'),'','Any line',keep&&D.cfg.route==='');
   d.lines.forEach(l=>opt($('line'),l[0],l[1],keep&&l[0]===D.cfg.route));
   $('inlabel').textContent='Toward '+d.hub;$('outlabel').textContent='Away from '+d.hub;
-  stations(keep?D.cfg.stop:null);first=false})}
-function stations(want){const li=$('line').selectedIndex-1,s=$('stop'),cur=want||s.value;s.innerHTML='';
+  stations(keep?D.cfg.stop:'');first=false})}  // another railroad: its own ids, start from its first station
+function stations(want){const li=$('line').selectedIndex-1,s=$('stop'),cur=want===undefined?s.value:want;s.innerHTML='';
  S.stations.forEach(x=>{if(li<0||x[2]&(1<<li))opt(s,x[0],x[1],x[0]===cur)});dirs()}
 function dirs(){const q='agency='+$('agency').value+'&stop='+encodeURIComponent($('stop').value)+'&route='+encodeURIComponent($('line').value);
  fetch('/api/directions?'+q).then(r=>r.json()).then(d=>{$('indest').textContent=d.in.length?'to '+d.in.join(', '):'no trains';
@@ -198,6 +204,7 @@ void handleConfig() {
   out += "{\"cfg\":{\"ssid\":\"" + jsonEscape(s.ssid) + "\",\"hasPassword\":" + (s.password[0] ? "true" : "false") +
          ",\"agency\":\"" + jsonEscape(s.query.agency) + "\",\"stop\":\"" + jsonEscape(s.query.stop) +
          "\",\"route\":\"" + jsonEscape(s.query.route) + "\",\"inbound\":" + (s.query.inbound ? "true" : "false") +
+         ",\"njtUser\":\"" + jsonEscape(s.njtUser) + "\",\"hasNjtPassword\":" + (s.njtPassword[0] ? "true" : "false") +
          ",\"tooLate\":" + s.timing.tooLate + ",\"leaveFrom\":" + s.timing.leaveFrom + ",\"leaveTo\":" + s.timing.leaveTo +
          ",\"getReady\":" + s.timing.getReady + ",\"lateRing\":" + s.timing.lateRing + "},\"agencies\":[";
   for (int i = 0; i < numAgencies(); i++) {
@@ -267,7 +274,7 @@ void handleSave() {
   // ssid before password (see applyFormField).
   static const char* const kOrder[] = {"ssid",      "password",   "agency",   "stop",     "route",
                                        "dir",       "too_late",   "leave_from", "leave_to", "get_ready",
-                                       "late_ring"};
+                                       "late_ring", "njt_user",   "njt_password"};
   for (const char* k : kOrder)
     if (server.hasArg(k)) applyFormField(s, k, server.arg(k).c_str());
   const char* err = validateSettings(s);

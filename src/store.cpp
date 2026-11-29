@@ -11,6 +11,8 @@ void loadSettings(Settings& s) {
   if (!p.begin(kNs, true)) return;  // nothing saved yet: keep defaults
   if (p.isKey("ssid")) p.getString("ssid", s.ssid, sizeof s.ssid);
   if (p.isKey("pass")) p.getString("pass", s.password, sizeof s.password);
+  if (p.isKey("njtUser")) p.getString("njtUser", s.njtUser, sizeof s.njtUser);
+  if (p.isKey("njtPass")) p.getString("njtPass", s.njtPassword, sizeof s.njtPassword);
   // (Keys differ from older firmware, which stored numbers under "stop"/"route".)
   if (p.isKey("agency")) p.getString("agency", s.query.agency, sizeof s.query.agency);
   if (p.isKey("stopid")) p.getString("stopid", s.query.stop, sizeof s.query.stop);
@@ -31,6 +33,8 @@ void saveSettings(const Settings& s) {
   p.begin(kNs, false);
   p.putString("ssid", s.ssid);
   p.putString("pass", s.password);
+  p.putString("njtUser", s.njtUser);
+  p.putString("njtPass", s.njtPassword);
   p.putString("agency", s.query.agency);
   p.putString("stopid", s.query.stop);
   p.putString("routeid", s.query.route);

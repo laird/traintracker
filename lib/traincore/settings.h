@@ -12,13 +12,16 @@ struct Settings {
   char password[65] = "";
   Query query;               // railroad, station, line, direction (default: Metro-North, Irvington, Hudson, toward NYC)
   Timing timing;             // when to leave, when it's too late, ... (all minutes)
+  char njtUser[48] = "";     // NJ Transit RailData API login (optional: live NJ Transit data)
+  char njtPassword[64] = "";
 
   bool hasWifi() const { return ssid[0] != 0; }
 };
 
 // Apply one form field (URL-decoded, as WebServer::arg() returns it). Unknown keys are ignored.
 // Field names: ssid, password, agency, stop, route ("" = any), dir ("in"/"out"),
-// too_late, leave_from, leave_to, get_ready, late_ring (minutes).
+// too_late, leave_from, leave_to, get_ready, late_ring (minutes), njt_user,
+// njt_password (blank keeps the saved one unless the user name changed).
 // Send ssid before password: a blank password keeps the saved one only if
 // the network name is unchanged.
 void applyFormField(Settings& s, const char* key, const char* value);

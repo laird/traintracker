@@ -22,6 +22,11 @@ void applyFormField(Settings& s, const char* key, const char* value) {
   if (!strcmp(key, "ssid")) {
     if (strcmp(s.ssid, value) != 0) s.password[0] = 0;  // new network: don't reuse the old password
     copyStr(s.ssid, sizeof s.ssid, value);
+  } else if (!strcmp(key, "njt_user")) {
+    if (strcmp(s.njtUser, value) != 0) s.njtPassword[0] = 0;
+    copyStr(s.njtUser, sizeof s.njtUser, value);
+  } else if (!strcmp(key, "njt_password")) {
+    if (*value) copyStr(s.njtPassword, sizeof s.njtPassword, value);
   } else if (!strcmp(key, "password")) {
     if (*value) copyStr(s.password, sizeof s.password, value);  // blank = keep the saved one
   }

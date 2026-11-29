@@ -9,6 +9,7 @@
 
 #include "gtfs_rt.h"
 #include "mbta_v3.h"
+#include "njt.h"
 #include "network.h"
 #include "settings.h"
 #include "urgency.h"
@@ -355,6 +356,51 @@ void test_mbta_predictions_real() {
   TEST_ASSERT_GREATER_THAN(0, total);
 }
 
+// ---- NJ Transit RailData ---------------------------------------------------
+
+void test_njt_multipart() {
+  char body[300];
+  const char* names[] = {"username", "password"};
+  const char* values[] = {"me", "s3cret"};
+  size_t n = njtMultipart(body, sizeof body, names, values, 2);
+  TEST_ASSERT_EQUAL(strlen(body), n);
+  TEST_ASSERT_EQUAL_STRING("--" NJT_BOUNDARY "\r\nContent-Disposition: form-data; name=\"username\"\r\n\r\nme\r\n"
+                           "--" NJT_BOUNDARY "\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\ns3cret\r\n"
+                           "--" NJT_BOUNDARY "--\r\n",
+                           body);
+  TEST_ASSERT_EQUAL(0, njtMultipart(body, 40, names, values, 2));  // doesn't fit
+}
+
+void test_njt_token() {
+  char tok[64];
+  const char* err = nullptr;
+  TEST_ASSERT_TRUE(parseNjtToken(R"({"Authenticated":"True","UserToken":"abc123"})", tok, sizeof tok, &err));
+  TEST_ASSERT_EQUAL_STRING("abc123", tok);
+  TEST_ASSERT_FALSE(parseNjtToken(R"({"Authenticated":"False","UserToken":null})", tok, sizeof tok, &err));
+  TEST_ASSERT_EQUAL_STRING("login refused", err);
+  TEST_ASSERT_FALSE(parseNjtToken("Too many requests", tok, sizeof tok, &err));
+  TEST_ASSERT_EQUAL_STRING("bad reply", err);
+}
+
+void test_njt_feed() {
+  // NJ Transit trips through the same GTFS-RT decoder: Princeton Jct (125) on
+  // the Northeast Corridor (route 9). NJT's direction_id 0 = toward New York.
+  Pb f = feed({
+      entity("NY1", {stu("125", 1000), stu("105", 4000)}, 0, "9", 0),  // to NY Penn
+      entity("TR1", {stu("125", 1100), stu("148", 1700)}, 0, "9", 1),  // to Trenton
+      entity("NY2", {stu("125", 1200), stu("105", 4200)}, 0, "9"),     // no direction_id: from the timetable
+  });
+  Departure out[4];
+  int n = 0;
+  MemorySource src(f.b.data(), f.b.size());
+  GtfsRtResult r = parseGtfsRt(src, f.b.size(), resolve(query("njt", "125", "9", true)), 0, out, &n, 4);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+  TEST_ASSERT_EQUAL(2, n);
+  TEST_ASSERT_EQUAL_STRING("NY1", out[0].trip);
+  TEST_ASSERT_EQUAL_STRING("NY Penn", out[0].dest);
+  TEST_ASSERT_EQUAL_STRING("NY2", out[1].trip);
+}
+
 // ---- timetables ------------------------------------------------------------
 
 void test_schedule_sunday_morning() {
@@ -481,6 +527,13 @@ void test_settings_form() {
   applyFormField(s, "password", "");
   TEST_ASSERT_EQUAL_STRING("", s.password);  // new network: cleared
 
+  applyFormField(s, "njt_user", "me");
+  applyFormField(s, "njt_password", "pw1");
+  applyFormField(s, "njt_password", "");
+  TEST_ASSERT_EQUAL_STRING("pw1", s.njtPassword);  // blank keeps it
+  applyFormField(s, "njt_user", "someone");
+  TEST_ASSERT_EQUAL_STRING("", s.njtPassword);  // new user: cleared
+
   applyFormField(s, "route", "6");  // Long Beach line ...
   applyFormField(s, "stop", "65");  // ... doesn't stop at Far Rockaway
   TEST_ASSERT_NULL(validateSettings(s));
@@ -583,6 +636,9 @@ int main() {
   RUN_TEST(test_mbta_url);
   RUN_TEST(test_mbta_predictions_synthetic);
   RUN_TEST(test_mbta_predictions_real);
+  RUN_TEST(test_njt_multipart);
+  RUN_TEST(test_njt_token);
+  RUN_TEST(test_njt_feed);
   RUN_TEST(test_schedule_sunday_morning);
   RUN_TEST(test_schedule_after_midnight);
   RUN_TEST(test_schedule_late_evening_rolls_to_tomorrow);

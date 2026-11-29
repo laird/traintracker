@@ -6,7 +6,8 @@
 //   Metro-North and LIRR: MTA GTFS-realtime feeds.
 //   MBTA: V3 API predictions for your station (see lib/traincore/mbta_v3.h).
 //     Optionally -D MBTA_API_KEY=\"...\" (free) to lift the 20 requests/min limit.
-//   NJ Transit: needs a developer account, so it runs on its timetable.
+//   NJ Transit: RailData GTFS-RT with the user's own developer login (setup
+//     page); without one it runs on its timetable.
 #ifndef MNR_FEED_URL
 #define MNR_FEED_URL "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/mnr%2Fgtfs-mnr"
 #endif

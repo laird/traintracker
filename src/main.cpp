@@ -205,6 +205,7 @@ void setup() {
   displayLogo("Train Tracker");
   uint32_t logoShown = millis();
   loadSettings(gSettings);
+  setNjtLogin(gSettings.njtUser, gSettings.njtPassword);
   gQuery = resolve(gSettings.query);
   if (!gQuery.ok()) {  // settings from an older timetable that no longer has the station
     gSettings.query = Query();
