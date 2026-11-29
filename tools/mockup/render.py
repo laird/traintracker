@@ -76,7 +76,7 @@ def alert_ring(img):
 
 
 def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wifi=True, zone="EST", nxt=None,
-          trackword="Trk", route=""):
+          trackword="Trk", route="", scroll=None):
     bg = rgb565(urgency(minutes))
     fg = text_on(urgency(minutes))
     img = Image.new("RGB", (W, H), bg)
@@ -109,9 +109,16 @@ def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wif
         bottom = f"{dep} {trackword} {track}"
     else:
         bottom = f"{dep} {term}"
-        if FONTS.width(bottom, 2) > width_for(138, 14) and not (nxt and int(minutes) <= RED):
-            bottom = f"to {term}"
-    draw_fit(img, bottom, 80, 138, 2, width_for(138, 14), fg)
+    if scroll is None:
+        draw_fit(img, bottom, 80, 138, 2, width_for(138, 14), fg)
+    else:  # like drawMarqueeFrame(): clip to the line, slide left by `scroll` px
+        w = width_for(138, 14)
+        if FONTS.width(bottom, 2) <= w:
+            FONTS.draw(img, bottom, 80, 138, 2, fg, "MC")
+        else:
+            strip = Image.new("RGB", (w, 16), bg)
+            FONTS.draw(strip, bottom, -scroll, 8, 2, fg, "ML")
+            img.paste(strip, (80 - w // 2, 130))
     return img
 
 
@@ -148,6 +155,21 @@ def info(lines):
         draw_fit(img, s, 80, y, 2, width_for(y, 14), (255, 255, 255) if i == 0 else (198, 198, 198))
         y += 20
     return img
+
+
+def scrolling_gif(out_path, scale=2):
+    """The bottom line of a long destination scrolling, as the firmware does it."""
+    text_w = FONTS.width("16:26 Stoke Newington", 2)
+    w = width_for(138, 14)
+    travel = text_w - w + 4
+    frames, durations = [], []
+    for off in [0] + list(range(0, travel + 1, 2)) + [travel]:
+        img = board(24, "16:02", "16:26", "Stoke Newington", zone="GMT", scroll=off)
+        frames.append(round_mask(img, scale, (32, 33, 37)))
+        durations.append(80)
+    durations[0] = durations[-1] = 1500  # the pauses at each end
+    frames[0].save(out_path, save_all=True, append_images=frames[1:], duration=durations, loop=0)
+    print("wrote", out_path)
 
 
 def round_mask(img, scale, bezel):
@@ -211,8 +233,9 @@ def main(out_dir, logo_png=None):
          "Red: the next train\nis offered"),
         (board(24, "16:02", "16:26", "Stoke Newington", zone="GMT", route="73"), "London: buses at Stop OP\n(the 73 is next)"),
         (board(12, "11:03", "11:15", "Harvard"), "Boston bus 1\nto Harvard"),
-        (qr_screen("http://192.168.1.42/", "STOP?"), "Search providers:\npick the stop online"),
+        (qr_screen("http://192.168.1.42/", "SETUP"), "No stop yet: pick it\non the settings page"),
     ], out_dir / "round-london-bus.png", cols=5)
+    scrolling_gif(out_dir / "round-scrolling.gif")
     sheet([
         (board(12, "7:41", "7:53", "Penn", zone="EDT"), "LIRR, Woodmere\n(summer: EDT)"),
         (board(18, "8:02", "8:20", "South Sta"), "MBTA, Needham Center\n(long name: time dropped)"),

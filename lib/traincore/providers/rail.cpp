@@ -3,6 +3,7 @@
 // Commuter Rail (V3 API).
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "../mbta_v3.h"
@@ -11,21 +12,99 @@
 
 namespace {
 
-// Base for railroads whose stations and schedule are in data/<key>.h.
+bool containsNoCase(const char* hay, const char* needle) {
+  size_t n = strlen(needle);
+  if (!n) return false;
+  for (; *hay; hay++)
+    if (!strncasecmp(hay, needle, n)) return true;
+  return false;
+}
+
+// "Grand Central, Stamford" from station indices.
+void joinNames(const NetData& net, const int* idx, int n, char* out, size_t cap) {
+  out[0] = 0;
+  for (int i = 0; i < n; i++) {
+    if (i) strncat(out, ", ", cap - strlen(out) - 1);
+    strncat(out, net.stations[idx[i]].name, cap - strlen(out) - 1);
+  }
+}
+
+// Base for railroads whose stations and schedule are in a timetable table
+// (compiled in from data/<key>.h, or downloaded; see network.h).
 class TimetableRail : public Provider {
  public:
-  TimetableRail(const char* key, const char* city) : key_(key), city_(city) {}
+  TimetableRail(const char* key, const char* city, const char* name) : key_(key), city_(city), name_(name) {}
   const char* key() const override { return key_; }
-  const char* name() const override { return net().name; }
+  const char* name() const override { return name_; }
   const char* cityKey() const override { return city_; }
-  const NetData* timetable() const override { return &net(); }
+  bool needsTimetable() const override { return true; }
+  const NetData* timetable() const override { return agencyByKey(key_); }
+  const char* searchHint() const override { return "Station name"; }
 
- protected:
-  const NetData& net() const { return *agencyByKey(key_); }
+  // Stations whose name contains the text. Works offline: the table is local.
+  int search(const char* text, const CredValues&, Fetcher&, StopChoice* out, int cap, const char** error) override {
+    const NetData* net = timetable();
+    if (!net) {
+      *error = "timetable not downloaded yet";
+      return 0;
+    }
+    int n = 0;
+    for (int i = 0; i < net->numStations && n < cap; i++) {
+      const NetStation& st = net->stations[i];
+      if (!containsNoCase(st.name, text) && !containsNoCase(st.shortName, text)) continue;
+      StopChoice& c = out[n++];
+      snprintf(c.stop, sizeof c.stop, "%s", st.id);
+      snprintf(c.name, sizeof c.name, "%s", st.name);
+      snprintf(c.label, sizeof c.label, "%s", st.name);
+      c.needsOptions = true;
+    }
+    if (!n) *error = "no such station";
+    return n;
+  }
+
+  // Directions from the station, labelled by where trains go -- for all lines,
+  // and per line where several lines stop.
+  int options(const StopChoice& group, const CredValues&, Fetcher&, StopChoice* out, int cap,
+              const char** error) override {
+    const NetData* net = timetable();
+    int st = net ? stationIndex(*net, group.stop) : -1;
+    if (st < 0) {
+      *error = "unknown station";
+      return 0;
+    }
+    int lines = 0;
+    for (int l = 0; l < net->numLines; l++) lines += stationOnLine(*net, st, l);
+    int n = 0;
+    for (int l = -1; l < net->numLines && n < cap; l++) {
+      if (l >= 0 && (lines < 2 || !stationOnLine(*net, st, l))) continue;
+      for (int dir = 1; dir >= 0 && n < cap; dir--) {
+        Resolved r;
+        r.net = net;
+        r.station = st;
+        r.line = l;
+        r.inbound = dir;
+        int dest[3];
+        int nd = commonDestinations(r, dir, dest, 3);
+        if (!nd) continue;
+        StopChoice& c = out[n++];
+        snprintf(c.stop, sizeof c.stop, "%s", net->stations[st].id);
+        snprintf(c.name, sizeof c.name, "%s", net->stations[st].name);
+        snprintf(c.route, sizeof c.route, "%s", l >= 0 ? net->lines[l].id : "");
+        snprintf(c.dir, sizeof c.dir, "%s", dir ? "in" : "out");
+        char to[56];
+        joinNames(*net, dest, nd, to, sizeof to);
+        if (l >= 0) snprintf(c.label, sizeof c.label, "%s line: to %s", net->lines[l].name, to);
+        else snprintf(c.label, sizeof c.label, "To %s", to);
+      }
+    }
+    if (!n) *error = "no trains here";
+    return n;
+  }
 
  private:
   const char* key_;
   const char* city_;
+  const char* name_;
 };
 
 // GTFS-realtime TripUpdates for the whole railroad, filtered on the device.
@@ -51,7 +130,7 @@ LiveResult fetchGtfsRt(Fetcher& f, HttpRequest& req, const Query& q, int64_t not
 
 class MtaRail : public TimetableRail {
  public:
-  MtaRail(const char* key, const char* url) : TimetableRail(key, "nyc"), url_(url) {}
+  MtaRail(const char* key, const char* name, const char* url) : TimetableRail(key, "nyc", name), url_(url) {}
   LiveResult live(const Query& q, const CredValues&, Fetcher& f, int64_t notBefore, Departure* out, int* n,
                   int cap) override {
     HttpRequest req;
@@ -71,7 +150,7 @@ const CredField kNjtFields[] = {
 
 class NjTransit : public TimetableRail {
  public:
-  NjTransit() : TimetableRail("njt", "nyc") {}
+  NjTransit() : TimetableRail("njt", "nyc", "NJ Transit") {}
   int credFields(const CredField** out) const override {
     *out = kNjtFields;
     return 2;
@@ -146,7 +225,7 @@ const CredField kMbtaFields[] = {{"mbtaKey", "MBTA API key (optional)", true, fa
 
 class MbtaRail : public TimetableRail {
  public:
-  MbtaRail() : TimetableRail("mbta", "bos") {}
+  MbtaRail() : TimetableRail("mbta", "bos", "MBTA Commuter Rail") {}
   int credFields(const CredField** out) const override {
     *out = kMbtaFields;
     return 1;
@@ -190,11 +269,11 @@ bool readBody(ByteSource& src, char* buf, size_t cap) {
 }
 
 Provider& metroNorthProvider() {
-  static MtaRail p("mnr", "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/mnr%2Fgtfs-mnr");
+  static MtaRail p("mnr", "Metro-North", "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/mnr%2Fgtfs-mnr");
   return p;
 }
 Provider& lirrProvider() {
-  static MtaRail p("lirr", "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/lirr%2Fgtfs-lirr");
+  static MtaRail p("lirr", "Long Island Rail Road", "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/lirr%2Fgtfs-lirr");
   return p;
 }
 Provider& njTransitProvider() {

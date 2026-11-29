@@ -100,11 +100,13 @@ void setLed(Rgb c) {
 #endif
 }
 
+int gEdgeInset = 0;  // keep text inside the yellow ring when it is drawn
+
 // Half-width of the visible area at row y (the whole width on rectangular screens).
 int halfWidthAt(int y) {
   int W = g().width(), H = g().height();
-  if (!kRound) return W / 2;
-  float r = W / 2.0f, dy = fabsf(y - H / 2.0f);
+  if (!kRound) return W / 2 - gEdgeInset;
+  float r = W / 2.0f - gEdgeInset, dy = fabsf(y - H / 2.0f);
   return dy >= r ? 0 : (int)sqrtf(r * r - dy * dy);
 }
 
@@ -115,24 +117,76 @@ int widthFor(int y, int h) {
   return 2 * (top < bottom ? top : bottom) - 2;
 }
 
-// Copy s into buf, shortened with ".." until it fits in maxW pixels.
-void shorten(const char* s, char* buf, size_t cap, int font, int maxW) {
-  strncpy(buf, s, cap - 1);
-  buf[cap - 1] = 0;
-  size_t len = strlen(buf);
-  while (len > 2 && g().textWidth(buf, font) > maxW) {
-    buf[--len] = 0;
-    buf[len - 2] = buf[len - 1] = '.';
-  }
+// ------------------------------------------------------------- scrolling text
+// Text wider than its line scrolls slowly: shows the start for 1.5 s, slides
+// left at ~25 px/s until the end is in view, pauses, and starts over.
+
+struct Marquee {
+  char text[64];
+  int left, top, w, h, font, textW;
+  uint16_t fg, bg;
+  int lastOffset;
+};
+Marquee gMarquee[4];
+int gNumMarquees = 0;
+uint32_t gMarqueeStart = 0;
+const int kPauseMs = 1500, kPxPerSec = 25;
+
+int marqueeOffset(const Marquee& m, uint32_t now) {
+  int travel = m.textW - m.w + 4;
+  int scrollMs = travel * 1000 / kPxPerSec;
+  uint32_t t = (now - gMarqueeStart) % (uint32_t)(kPauseMs + scrollMs + kPauseMs);
+  if (t < (uint32_t)kPauseMs) return 0;
+  if (t < (uint32_t)(kPauseMs + scrollMs)) return (int)((t - kPauseMs) * kPxPerSec / 1000);
+  return travel;
 }
 
-// Draw s at (x, y) with the current datum in `font`, falling back to font 2
-// and then shortening it so it fits in maxW.
+void drawMarqueeFrame(Marquee& m, int offset) {
+  TFT_eSPI& d = g();
+  d.setViewport(m.left, m.top, m.w, m.h);  // clip to this line's strip
+  d.fillRect(0, 0, m.w, m.h, m.bg);
+  d.setTextColor(m.fg, m.bg);
+  d.setTextDatum(ML_DATUM);
+  d.drawString(m.text, -offset, m.h / 2, m.font);
+  d.resetViewport();
+  m.lastOffset = offset;
+}
+
+// A new screen: forget the old scrolling lines.
+void resetMarquees() {
+  gNumMarquees = 0;
+  gMarqueeStart = millis();
+}
+
+// Draw s at (x, y) with the current datum and text colors in `font`, falling
+// back to font 2; if it still doesn't fit in maxW, it scrolls.
 void drawFit(const char* s, int x, int y, int font, int maxW) {
-  if (font != 2 && g().textWidth(s, font) > maxW) font = 2;
-  char buf[64];
-  shorten(s, buf, sizeof buf, font, maxW);
-  g().drawString(buf, x, y, font);
+  TFT_eSPI& d = g();
+  if (font != 2 && d.textWidth(s, font) > maxW) font = 2;
+  int tw = d.textWidth(s, font);
+  if (tw <= maxW || gNumMarquees == 4 || maxW <= 0) {
+    d.drawString(s, x, y, font);
+    return;
+  }
+  uint8_t datum = d.getTextDatum();
+  int h = d.fontHeight(font);
+  Marquee& m = gMarquee[gNumMarquees++];
+  strncpy(m.text, s, sizeof m.text - 1);
+  m.text[sizeof m.text - 1] = 0;
+  m.font = font;
+  m.textW = tw;
+  m.w = maxW;
+  m.h = h;
+  m.left = (datum == MC_DATUM || datum == TC_DATUM || datum == BC_DATUM) ? x - maxW / 2
+           : (datum == MR_DATUM || datum == TR_DATUM || datum == BR_DATUM) ? x - maxW
+                                                                           : x;
+  m.top = (datum == ML_DATUM || datum == MC_DATUM || datum == MR_DATUM) ? y - h / 2
+          : (datum == BL_DATUM || datum == BC_DATUM || datum == BR_DATUM) ? y - h
+                                                                          : y;
+  m.fg = (uint16_t)d.textcolor;  // the colors the caller set
+  m.bg = (uint16_t)d.textbgcolor;
+  drawMarqueeFrame(m, 0);
+  d.setTextDatum(datum);
 }
 
 bool gClock24 = false;  // the city's habit: 16:05 (London) or 4:05 PM (New York)
@@ -240,6 +294,7 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
     // Yellow ring, 6 px, around the edge: the train is late (or a bus).
     d.fillScreen(kYellow);
     d.fillSmoothCircle(cx, cx, cx - 7, bg, kYellow);
+    gEdgeInset = 7;  // text (and scrolling) stays inside the ring
   } else {
     d.fillScreen(bg);
   }
@@ -283,10 +338,7 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
     snprintf(buf, sizeof buf, "%s %s", t.routeLabel, destName(t));
   else if (t.live && t.track[0]) snprintf(buf, sizeof buf, "%s %s %s", clock, v.trackWord, t.track);
   else snprintf(buf, sizeof buf, "%s %s", clock, destName(t));
-  // A long destination: show it alone (the countdown already says when).
-  if (d.textWidth(buf, 2) > widthFor(138, 14) && !offerNext && !(t.live && (t.bus() || isLate(t, v.settings->timing) || t.track[0])))
-    snprintf(buf, sizeof buf, "to %s", destName(t));
-  drawFit(buf, cx, 138, 2, widthFor(138, 14));
+  drawFit(buf, cx, 138, 2, widthFor(138, 14));  // scrolls if long ("16:26 Stoke Newington")
 }
 
 void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
@@ -368,6 +420,21 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
 
 void displaySetClock24(bool on) { gClock24 = on; }
 
+void displayTick() {
+  static uint32_t last = 0;
+  if (!gNumMarquees || millis() - last < 40) return;
+  last = millis();
+  bool changed = false;
+  for (int i = 0; i < gNumMarquees; i++) {
+    int off = marqueeOffset(gMarquee[i], last);
+    if (off != gMarquee[i].lastOffset) {
+      drawMarqueeFrame(gMarquee[i], off);
+      changed = true;
+    }
+  }
+  if (changed) present();
+}
+
 void displayBegin() {
 #ifdef LED_R_PIN
   pinMode(LED_R_PIN, OUTPUT);
@@ -387,6 +454,8 @@ void displayBegin() {
 }
 
 void displayLogo(const char* caption) {
+  resetMarquees();
+  gEdgeInset = 0;
   TFT_eSPI& d = g();
   d.fillScreen(TFT_BLACK);
   int W = d.width(), H = d.height();
@@ -406,6 +475,8 @@ void displayLogo(const char* caption) {
 }
 
 void displayMessage(const char* title, const char* detail) {
+  resetMarquees();
+  gEdgeInset = 0;
   TFT_eSPI& d = g();
   g().fillScreen(TFT_BLACK);
   int W = d.width(), H = d.height();
@@ -419,6 +490,8 @@ void displayMessage(const char* title, const char* detail) {
 }
 
 void displayInfo(const char* const* lines, int n) {
+  resetMarquees();
+  gEdgeInset = 0;
   TFT_eSPI& d = g();
   g().fillScreen(TFT_BLACK);
   int W = d.width(), H = d.height();
@@ -433,6 +506,8 @@ void displayInfo(const char* const* lines, int n) {
 }
 
 void displayBoard(const BoardView& v) {
+  resetMarquees();
+  gEdgeInset = 0;
   if (v.count == 0) {
     displayMessage("No trains", v.emptyDetail);
     return;
@@ -448,6 +523,8 @@ void displayBoard(const BoardView& v) {
 }
 
 void displayQr(const char* qrText, const char* caption, const char* const* lines, int n) {
+  resetMarquees();
+  gEdgeInset = 0;
   TFT_eSPI& d = g();
   int W = d.width(), H = d.height();
   d.setTextDatum(MC_DATUM);

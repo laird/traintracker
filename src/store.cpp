@@ -15,6 +15,7 @@ void loadSettings(Settings& s) {
     const char* k = credFieldAt(i).key;
     if (p.isKey(k)) p.getString(k, s.creds[i], sizeof s.creds[i]);
   }
+  if (p.isKey("city")) p.getString("city", s.city, sizeof s.city);
   if (p.isKey("stopName")) p.getString("stopName", s.query.stopName, sizeof s.query.stopName);
   if (p.isKey("dirf")) p.getString("dirf", s.query.dir, sizeof s.query.dir);
   // (Keys differ from older firmware, which stored numbers under "stop"/"route".)
@@ -38,6 +39,7 @@ void saveSettings(const Settings& s) {
   p.putString("ssid", s.ssid);
   p.putString("pass", s.password);
   for (int i = 0; i < numCredFields(); i++) p.putString(credFieldAt(i).key, s.creds[i]);
+  p.putString("city", s.city);
   p.putString("stopName", s.query.stopName);
   p.putString("dirf", s.query.dir);
   p.putString("agency", s.query.agency);

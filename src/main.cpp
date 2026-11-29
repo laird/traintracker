@@ -98,6 +98,21 @@ void drawSetupScreen() {
   }
 }
 
+// Look up the saved stop. gProvider stays null while there is no usable stop:
+// none picked yet, or a railroad whose timetable isn't available (yet).
+void resolveStop() {
+  gProvider = gSettings.hasStop() ? providerByKey(gSettings.query.agency) : nullptr;
+  gQuery = Resolved();
+  if (gProvider && gProvider->needsTimetable()) {
+    if (!gProvider->timetable()) {
+      gProvider = nullptr;  // its timetable isn't downloaded yet: wait for it
+      return;
+    }
+    gQuery = resolve(gSettings.query);
+    if (!gQuery.ok()) gProvider = nullptr;  // a station a newer timetable dropped: pick again
+  }
+}
+
 const char* stopName() {
   if (gQuery.ok()) return gQuery.net->stations[gQuery.station].name;
   return gSettings.query.stopName[0] ? gSettings.query.stopName : "(no stop yet)";
@@ -119,16 +134,16 @@ void drawInfoScreen() {
   displayInfo(lines, 5);
 }
 
-// A search provider without a stop yet: the stop is picked on the settings
-// page, which needs the tracker online -- so show the way there.
+// No stop yet (picked on the settings page, which can search everything once
+// the tracker is online) -- show the way there.
 bool drawPickStopScreen() {
-  if (gQuery.ok() || gSettings.query.stop[0] || WiFi.status() != WL_CONNECTED) return false;
+  if (gProvider || WiFi.status() != WL_CONNECTED) return false;
   char url[48];
   snprintf(url, sizeof url, "http://%s/", WiFi.localIP().toString().c_str());
   uint32_t key = hashMix(0x570Bu, (uint32_t)WiFi.localIP());
   if (key != gScreenKey) {
     const char* lines[] = {"Choose your stop:", "scan, or open", MDNS_NAME ".local"};
-    displayQr(url, "STOP?", lines, 3);
+    displayQr(url, "SETUP", lines, 3);
     gScreenKey = key;
   }
   return true;
@@ -233,15 +248,11 @@ void setup() {
   displayLogo("Train Tracker");
   uint32_t logoShown = millis();
   loadSettings(gSettings);
-  gProvider = providerByKey(gSettings.query.agency);
-  if (gProvider && gProvider->timetable()) gQuery = resolve(gSettings.query);
-  if (!gProvider || (gProvider->timetable() && !gQuery.ok())) {  // unknown, or a station a newer timetable dropped
-    gSettings.query = Query();
-    gProvider = providerByKey(gSettings.query.agency);
-    gQuery = resolve(gSettings.query);
-  }
-  configTzTime(cityOf(*gProvider).tz, "pool.ntp.org", "time.nist.gov");  // EST/EDT, GMT/BST, ...
-  displaySetClock24(cityOf(*gProvider).clock24);
+  resolveStop();
+  const City* city = cityByKey(gSettings.city);
+  if (!city) city = &cityAt(0);
+  configTzTime(city->tz, "pool.ntp.org", "time.nist.gov");  // EST/EDT, GMT/BST, ...
+  displaySetClock24(city->clock24);
 
   // Setup network: short name (so its QR code is the small 25x25 kind) and a
   // fresh random password each boot -- it only ever travels via the QR code.
@@ -258,6 +269,7 @@ void setup() {
 void loop() {
   pollButton();
   portalLoop();
+  displayTick();
 
   if (portalSaved()) {
     displayMessage("Saved!", "Restarting...");
@@ -280,7 +292,7 @@ void loop() {
 
     case Mode::Running:
       if (WiFi.status() == WL_CONNECTED && gProvider && gProvider->hasLive(credsFor(gSettings, *gProvider)) &&
-          (gQuery.ok() || gSettings.query.stop[0]) &&
+          gSettings.hasStop() &&
           (!gFetchedOnce || millis() - gLastFetchMs >= FETCH_INTERVAL_S * 1000UL)) {
         gFetchedOnce = true;
         gLastFetchMs = millis();

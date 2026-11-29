@@ -22,6 +22,8 @@ struct BoardView {
 void displayBegin();
 // 24-hour clock (London) instead of 12-hour (New York, Boston).
 void displaySetClock24(bool on);
+// Call often (every loop): scrolls names too long for their line.
+void displayTick();
 // The round Train Tracker logo (power-on); caption shown under it on big screens.
 void displayLogo(const char* caption);
 // Two lines of text on black, centered.

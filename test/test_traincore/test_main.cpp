@@ -742,8 +742,9 @@ void test_settings_search_provider_form() {
   // A search provider may be saved before a stop is picked (picked later, online).
   applyFormField(s, "stop", "");
   TEST_ASSERT_NULL(validateSettings(s));
-  // Unknown provider: refused.
+  // Unknown provider with a stop: refused.
   applyFormField(s, "agency", "paris");
+  applyFormField(s, "stop", "x");
   TEST_ASSERT_NOT_NULL(validateSettings(s));
 }
 

@@ -67,6 +67,7 @@ void applyFormField(Settings& s, const char* key, const char* value) {
   } else if (!strcmp(key, "password")) {
     if (*value) copyStr(s.password, sizeof s.password, value);  // blank = keep the saved one
   }
+  else if (!strcmp(key, "city")) copyStr(s.city, sizeof s.city, value);
   else if (!strcmp(key, "agency")) copyStr(s.query.agency, sizeof s.query.agency, value);
   else if (!strcmp(key, "stop")) copyStr(s.query.stop, sizeof s.query.stop, value);
   else if (!strcmp(key, "stop_name")) copyStr(s.query.stopName, sizeof s.query.stopName, value);
@@ -82,16 +83,25 @@ void applyFormField(Settings& s, const char* key, const char* value) {
 
 const char* validateSettings(Settings& s) {
   s.timing.normalize();
+  if (!cityByKey(s.city)) return "Please pick a city.";
+  if (!s.query.agency[0] || !s.query.stop[0]) {
+    // No stop yet: fine -- it is picked once the tracker is online (searching
+    // buses, London, or a downloaded timetable needs the internet).
+    s.query.stop[0] = 0;
+    return s.hasWifi() ? nullptr : "Please pick a Wi-Fi network.";
+  }
   const Provider* p = providerByKey(s.query.agency);
-  if (!p) return "Please pick a city and transit system.";
+  if (!p) return "Please pick a station or stop.";
+  if (strcmp(p->cityKey(), s.city)) copyStr(s.city, sizeof s.city, p->cityKey());  // the stop decides
   if (p->timetable()) {
+    // A railroad choice carries "in"/"out" (toward the city or away).
+    if (!strcmp(s.query.dir, "out")) s.query.inbound = false;
+    else if (!strcmp(s.query.dir, "in")) s.query.inbound = true;
+    s.query.dir[0] = 0;
     if (resolve(s.query).station < 0) return "Please pick a station.";
     if (!queryValid(s.query)) s.query.route[0] = 0;  // line doesn't stop there: watch every line
-    s.query.dir[0] = 0;
-    s.query.stopName[0] = 0;
+    copyStr(s.query.stopName, sizeof s.query.stopName, resolve(s.query).net->stations[resolve(s.query).station].name);
   }
-  // Search providers: the stop may still be empty -- it can be picked once the
-  // tracker is online (the search needs the internet).
   if (!s.hasWifi()) return "Please pick a Wi-Fi network.";
   return nullptr;
 }

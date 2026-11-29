@@ -89,7 +89,10 @@ class Provider {
   // What the platform number is called on screen ("Trk 4", "Plat 6").
   virtual const char* trackWord() const { return "Trk"; }
 
-  // Timetable providers: built-in stations, lines and schedule.
+  // Timetable providers: stations, lines and schedule (compiled in or
+  // downloaded). needsTimetable() is true for them even while timetable() is
+  // still null (not downloaded yet).
+  virtual bool needsTimetable() const { return false; }
   virtual const NetData* timetable() const { return nullptr; }
 
   // Search providers: placeholder text for the search box; nullptr if not searchable.
