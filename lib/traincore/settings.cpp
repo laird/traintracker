@@ -23,13 +23,15 @@ void applyFormField(Settings& s, const char* key, const char* value) {
   else if (!strcmp(key, "stop")) s.query.originStop = (uint16_t)atoi(value);
   else if (!strcmp(key, "route")) s.query.route = (uint8_t)atoi(value);
   else if (!strcmp(key, "dir")) s.query.inbound = strcmp(value, "out") != 0;
-  else if (!strcmp(key, "ideal")) s.idealMinutes = (uint8_t)atoi(value);
+  else if (!strcmp(key, "red")) s.bands.red = (uint8_t)atoi(value);
+  else if (!strcmp(key, "green")) s.bands.green = (uint8_t)atoi(value);
   else if (!strcmp(key, "min")) s.minMinutes = (uint8_t)atoi(value);
 }
 
 const char* validateSettings(Settings& s) {
-  if (s.idealMinutes < 1) s.idealMinutes = 1;
-  if (s.idealMinutes > 60) s.idealMinutes = 60;
+  if (s.bands.red > 60) s.bands.red = 60;
+  if (s.bands.green <= s.bands.red) s.bands.green = s.bands.red + 1;
+  if (s.bands.green > 90) s.bands.green = 90;
   if (s.minMinutes > 30) s.minMinutes = 30;
   if (stationIndex(s.query.originStop) < 0) return "Please pick a station.";
   if (!queryValid(s.query)) s.query.route = 0;  // line doesn't stop there: watch every line

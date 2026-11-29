@@ -5,19 +5,20 @@
 #include <stdint.h>
 
 #include "departure.h"
+#include "urgency.h"
 
 struct Settings {
   char ssid[33] = "";
   char password[65] = "";
   Query query;               // station, line, direction (default: Irvington, Hudson, toward NYC)
-  uint8_t idealMinutes = 10; // pure green at this many minutes
+  Bands bands;               // red <= 10 min, green 11-15, blue above
   uint8_t minMinutes = 3;    // hide trains leaving sooner than this
 
   bool hasWifi() const { return ssid[0] != 0; }
 };
 
 // Apply one form field (URL-decoded, as WebServer::arg() returns it). Unknown keys are ignored.
-// Field names: ssid, password, stop, route, dir ("in"/"out"), ideal, min.
+// Field names: ssid, password, stop, route, dir ("in"/"out"), red, green, min.
 // Send ssid before password: a blank password keeps the saved one only if
 // the network name is unchanged.
 void applyFormField(Settings& s, const char* key, const char* value);

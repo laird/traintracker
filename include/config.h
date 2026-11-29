@@ -1,6 +1,6 @@
 #pragma once
-// Build-time settings. Station, line, direction, Wi-Fi and the ideal/minimum
-// minutes are chosen on the device's setup page instead (stored in flash).
+// Build-time settings. Station, line, direction, Wi-Fi and the color bands
+// are chosen on the device's setup page instead (stored in flash).
 
 // Metro-North GTFS-realtime feed (public, no API key needed).
 #ifndef FEED_URL
@@ -20,10 +20,12 @@
 #define TZ_INFO "EST5EDT,M3.2.0,M11.1.0"
 #endif
 
-// Setup Wi-Fi network: "<prefix>-XXXX" (XXXX from the chip's MAC). Its
-// password is shown only as the QR code and on the setup screen.
+// Setup Wi-Fi network: "<prefix>-XXX" (XXX from the chip's MAC). Keep the
+// prefix at 2 characters so the join QR code stays version 2 (25x25), the
+// largest modules the round screen can show. Its password is random per boot
+// and only shown in the QR code (and as text on the bigger screens).
 #ifndef SETUP_AP_PREFIX
-#define SETUP_AP_PREFIX "TrainTracker"
+#define SETUP_AP_PREFIX "TT"
 #endif
 
 // Name on the home network: http://traintracker.local/ opens the settings page.

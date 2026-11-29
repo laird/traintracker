@@ -14,7 +14,8 @@ enum : uint32_t {
   kTuTrip = 1, kTuStopTimeUpdate = 2,
   kTripId = 1, kTripScheduleRel = 4, kTripRouteId = 5,
   kStuArrival = 2, kStuDeparture = 3, kStuStopId = 4, kStuScheduleRel = 5,
-  kSteTime = 2,
+  kStuMtaRailroad = 1005,  // MTA extension: { 1: track, 2: trainStatus }
+  kSteDelay = 1, kSteTime = 2,
 };
 enum : uint32_t { kWireVarint = 0, kWire64 = 1, kWireLen = 2, kWire32 = 5 };
 const uint64_t kTripCanceled = 3;  // TripDescriptor.ScheduleRelationship.CANCELED
@@ -125,6 +126,10 @@ struct TripState {
   char tripId[16];
   uint8_t route;
   bool canceled;
+  int16_t origin;  // station index we're watching (input)
+  int32_t originDelay;
+  char originTrack[4];
+  char originStatus[12];
   int numStops;
   struct {
     int16_t station;  // index into the station table, -1 if unknown
@@ -133,14 +138,15 @@ struct TripState {
   } stops[kMaxStops];
 };
 
-// StopTimeEvent -> time (0 if absent).
-bool parseEvent(Reader& r, uint32_t end, int64_t* time) {
+// StopTimeEvent -> time (0 if absent) and delay (seconds, 0 if absent).
+bool parseEvent(Reader& r, uint32_t end, int64_t* time, int32_t* delay) {
   uint32_t f, w;
   while (r.key(end, &f, &w)) {
-    if (f == kSteTime && w == kWireVarint) {
+    if ((f == kSteTime || f == kSteDelay) && w == kWireVarint) {
       uint64_t v;
       if (!r.varint(&v)) return false;
-      *time = (int64_t)v;
+      if (f == kSteTime) *time = (int64_t)v;
+      else *delay = (int32_t)(int64_t)v;  // int32: negatives are sign-extended varints
     } else if (!r.skip(w, end)) {
       return false;
     }
@@ -148,17 +154,37 @@ bool parseEvent(Reader& r, uint32_t end, int64_t* time) {
   return !r.error;
 }
 
+// MTA railroad extension: track and train status strings. The feed may
+// repeat the extension; the first non-empty value of each wins.
+bool parseMtaRailroad(Reader& r, uint32_t end, char (&track)[4], char (&status)[12]) {
+  char tr[sizeof track] = {0}, st[sizeof status] = {0};
+  uint32_t f, w;
+  while (r.key(end, &f, &w)) {
+    bool ok;
+    if (f == 1 && w == kWireLen) ok = r.string(end, tr, sizeof tr);
+    else if (f == 2 && w == kWireLen) ok = r.string(end, st, sizeof st);
+    else ok = r.skip(w, end);
+    if (!ok) return false;
+  }
+  if (!track[0]) memcpy(track, tr, sizeof tr);
+  if (!status[0]) memcpy(status, st, sizeof st);
+  return !r.error;
+}
+
 bool parseStopTimeUpdate(Reader& r, uint32_t end, TripState* t) {
-  char stopId[16] = {0};
+  char stopId[16] = {0}, track[4] = {0}, status[12] = {0};
   int64_t arr = 0, dep = 0;
+  int32_t arrDelay = 0, depDelay = 0;
   uint64_t rel = 0;
   uint32_t f, w, sub;
   while (r.key(end, &f, &w)) {
     bool ok;
     if (f == kStuStopId && w == kWireLen) ok = r.string(end, stopId, sizeof stopId);
-    else if (f == kStuArrival && w == kWireLen) ok = r.length(end, &sub) && parseEvent(r, sub, &arr);
-    else if (f == kStuDeparture && w == kWireLen) ok = r.length(end, &sub) && parseEvent(r, sub, &dep);
+    else if (f == kStuArrival && w == kWireLen) ok = r.length(end, &sub) && parseEvent(r, sub, &arr, &arrDelay);
+    else if (f == kStuDeparture && w == kWireLen) ok = r.length(end, &sub) && parseEvent(r, sub, &dep, &depDelay);
     else if (f == kStuScheduleRel && w == kWireVarint) ok = r.varint(&rel);
+    else if (f == kStuMtaRailroad && w == kWireLen)
+      ok = r.length(end, &sub) && parseMtaRailroad(r, sub, track, status);
     else ok = r.skip(w, end);
     if (!ok) return false;
   }
@@ -170,6 +196,11 @@ bool parseStopTimeUpdate(Reader& r, uint32_t end, TripState* t) {
   s.station = (int16_t)((*stopId && !*endp && id > 0 && id < 65536) ? stationIndex((uint16_t)id) : -1);
   s.time = dep ? dep : arr;
   s.arrival = arr ? arr : dep;
+  if (s.station == t->origin && t->origin >= 0) {
+    t->originDelay = dep ? depDelay : arrDelay;
+    memcpy(t->originTrack, track, sizeof track);
+    memcpy(t->originStatus, status, sizeof status);
+  }
   return true;
 }
 
@@ -224,6 +255,8 @@ bool matchTrip(const TripState& t, const Query& q, int origin, Departure* d) {
     if (ti > t.stops[last].time) last = i;
   }
   if (next < 0) return false;  // the train ends here
+  // Already gone, or called off, according to the railroad's own status.
+  if (!strcmp(t.originStatus, "Departed") || !strncmp(t.originStatus, "Cancel", 6)) return false;
   bool inbound = stationAt(t.stops[next].station).distHm < stationAt(origin).distHm;
   if (inbound != q.inbound) return false;
   d->dep = t.stops[o].time;
@@ -232,6 +265,9 @@ bool matchTrip(const TripState& t, const Query& q, int origin, Departure* d) {
   d->route = t.route;
   d->live = true;
   memcpy(d->trip, t.tripId, sizeof d->trip);
+  d->delaySec = t.originDelay;
+  memcpy(d->track, t.originTrack, sizeof d->track);
+  memcpy(d->status, t.originStatus, sizeof d->status);
   return true;
 }
 
@@ -285,6 +321,7 @@ GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const Query& q, int64
         if (ef == kEntityTripUpdate && ew == kWireLen) {
           if (!r.length(sub, &tuEnd)) break;
           memset(&t, 0, sizeof t);
+          t.origin = (int16_t)origin;
           if (!parseTripUpdate(r, tuEnd, &t)) break;
           res.tripsSeen++;
           Departure d;

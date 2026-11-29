@@ -17,6 +17,15 @@ struct Departure {
   uint8_t route = 0;    // GTFS route_id
   bool live = false;    // true = from the real-time feed, false = timetable
   char trip[16] = {0};  // GTFS trip id (live only)
+  // Live only, at the origin station (from the feed's delay field and the
+  // MTA railroad extension):
+  int32_t delaySec = 0;   // > 0 = running late
+  char track[4] = {0};    // platform track, if announced
+  char status[12] = {0};  // "On-Time", "Late", "Bus", ...
+
+  bool late() const { return delaySec >= 120; }  // MNR shows 1 min as on time
+  int lateMinutes() const { return (int)((delaySec + 30) / 60); }
+  bool bus() const { return status[0] == 'B' && status[1] == 'u' && status[2] == 's'; }
 };
 
 // Insert d into list (sorted by dep, size *n, capacity cap). If full, the

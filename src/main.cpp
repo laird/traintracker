@@ -1,5 +1,5 @@
 // Next Metro-North train from your station, color-coded by how long you have
-// until it leaves (green = your ideal minutes, the right time to go).
+// until it leaves: red = too late to walk, green = leave now, blue = wait.
 //
 // First boot (or hold BOOT for 2 s): the screen shows a QR code. Scanning it
 // joins the tracker's own setup Wi-Fi; your phone then opens a page to pick
@@ -88,11 +88,11 @@ void drawSetupScreen() {
     snprintf(net, sizeof net, "Wi-Fi: %s", gApSsid);
     snprintf(pw, sizeof pw, "Password: %s", gApPassword);
     const char* lines[] = {"Scan with your phone", "camera to join:", net, pw};
-    displayQr(qr, "Scan to set up", lines, 4);
+    displayQr(qr, "SETUP", lines, 4);
   } else {
     // Step 2: most phones open the page by themselves; this QR is the backup.
     const char* lines[] = {"If the page didn't", "open, scan this or go to", "http://192.168.4.1"};
-    displayQr("http://192.168.4.1/", "Open page", lines, 3);
+    displayQr("http://192.168.4.1/", "SETUP", lines, 3);
   }
 }
 
@@ -150,6 +150,8 @@ void drawRunningScreen() {
     key = hashMix(key, (uint32_t)trains[i].dep);
     key = hashMix(key, (uint32_t)trains[i].arr);
     key = hashMix(key, trains[i].term);
+    key = hashMix(key, (uint32_t)(trains[i].delaySec / 60));
+    key = hashMix(key, ((uint32_t)trains[i].track[0] << 8) | trains[i].track[1] | (trains[i].bus() << 16));
   }
   key = hashMix(key, v.live | (v.pastEnd << 1) | (wifiOk << 2));
   if (key != gScreenKey) {
@@ -197,11 +199,12 @@ void setup() {
   loadSettings(gSettings);
   configTzTime(TZ_INFO, "pool.ntp.org", "time.nist.gov");
 
-  // Setup network name and password, unique per device.
+  // Setup network: short name (so its QR code is the small 25x25 kind) and a
+  // fresh random password each boot -- it only ever travels via the QR code.
   uint8_t mac[6];
   WiFi.macAddress(mac);
-  snprintf(gApSsid, sizeof gApSsid, SETUP_AP_PREFIX "-%02X%02X", mac[4], mac[5]);
-  snprintf(gApPassword, sizeof gApPassword, "train%02x%02x", mac[4], mac[5]);
+  snprintf(gApSsid, sizeof gApSsid, SETUP_AP_PREFIX "-%03X", ((mac[4] << 8) | mac[5]) & 0xFFF);
+  snprintf(gApPassword, sizeof gApPassword, "%08lx", (unsigned long)esp_random());
 
   if (gSettings.hasWifi()) startConnecting();
   else startSetup();

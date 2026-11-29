@@ -153,26 +153,24 @@ const char* termName(const Departure& d, bool shortName) {
 // ------------------------------------------------------------- QR code
 
 struct QrJob {
-  int x, y, maxSize;  // top-left and size limit in pixels
-  int drawn;          // resulting size
+  int x, y, size;  // top-left and exact size of the code in pixels (quiet zone not included)
 } qrJob;
 
 void drawQrModules(esp_qrcode_handle_t qr) {
   TFT_eSPI& d = g();
   int n = esp_qrcode_get_size(qr);
-  int scale = qrJob.maxSize / (n + 2);  // +2: one module of quiet zone each side
-  if (scale < 1) scale = 1;
-  int size = (n + 2) * scale;
-  int x0 = qrJob.x + (qrJob.maxSize - size) / 2 + scale, y0 = qrJob.y + (qrJob.maxSize - size) / 2 + scale;
-  d.fillRect(x0 - scale, y0 - scale, size, size, TFT_WHITE);
+  // Module i spans [i*size/n, (i+1)*size/n): modules may differ by a pixel,
+  // which scanners handle fine, and the code fills exactly `size` pixels.
+  auto edge = [&](int i) { return i * qrJob.size / n; };
   for (int y = 0; y < n; y++)
     for (int x = 0; x < n; x++)
-      if (esp_qrcode_get_module(qr, x, y)) d.fillRect(x0 + x * scale, y0 + y * scale, scale, scale, TFT_BLACK);
-  qrJob.drawn = size;
+      if (esp_qrcode_get_module(qr, x, y))
+        d.fillRect(qrJob.x + edge(x), qrJob.y + edge(y), edge(x + 1) - edge(x), edge(y + 1) - edge(y), TFT_BLACK);
 }
 
-void drawQr(const char* text, int x, int y, int maxSize) {
-  qrJob = {x, y, maxSize, 0};
+// Caller provides the white background (at least one module of margin).
+void drawQr(const char* text, int x, int y, int size) {
+  qrJob = {x, y, size};
   esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
   cfg.display_func = drawQrModules;
   cfg.max_qrcode_version = 6;
@@ -180,28 +178,42 @@ void drawQr(const char* text, int x, int y, int maxSize) {
   esp_qrcode_generate(&cfg, text);
 }
 
+// Late (>= 2 min) or replaced by a bus: worth a glance from across the room.
+bool disrupted(const Departure& t) { return t.live && (t.late() || t.bus()); }
+const uint16_t kAmber = 0xFDE0;  // RGB(255, 190, 0): not one of the band colors
+
 // ------------------------------------------------------------- main screen
 
-void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, float minutes, int whole) {
+void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   TFT_eSPI& d = g();
   const Departure& t = v.trains[0];
   const int W = d.width(), cx = W / 2;
   char buf[48], clock[16];
 
-  d.fillScreen(bg);
+  if (disrupted(t)) {
+    // Amber ring, 6 px, around the edge.
+    d.fillScreen(kAmber);
+    d.fillCircle(cx, cx, cx - 7, bg);
+  } else {
+    d.fillScreen(bg);
+  }
   d.setTextColor(fg, bg);
   d.setTextDatum(MC_DATUM);
 
-  // Clock, with the data source as a mark to its left:
-  // filled dot = live, ring = timetable, cross = no Wi-Fi.
+  // Clock (and track, once announced), with the data source as a mark to its
+  // left: filled dot = live, ring = timetable, cross = no Wi-Fi.
   fmtClock(v.now, clock, sizeof clock, false);
-  d.drawString(clock, cx + 5, 22, 2);
-  int mx = cx + 5 - d.textWidth(clock, 2) / 2 - 8, my = 23;
-  if (v.live) d.fillCircle(mx, my, 3, fg);
-  else if (v.wifiOk) d.drawCircle(mx, my, 3, fg);
-  else {
+  if (t.live && t.track[0]) snprintf(buf, sizeof buf, "%s  Trk %s", clock, t.track);
+  else snprintf(buf, sizeof buf, "%s", clock);
+  d.drawString(buf, cx + 5, 22, 2);
+  int mx = cx + 5 - d.textWidth(buf, 2) / 2 - 8, my = 23;
+  if (!v.wifiOk) {
     d.drawLine(mx - 3, my - 3, mx + 3, my + 3, fg);
     d.drawLine(mx - 3, my + 3, mx + 3, my - 3, fg);
+  } else if (v.live) {
+    d.fillCircle(mx, my, 3, fg);
+  } else {
+    d.drawCircle(mx, my, 3, fg);
   }
 
   // Minutes (font 8: digits only, ink rows 33..102), or h:mm (font 7) when far off.
@@ -209,14 +221,18 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, float minutes,
   else snprintf(buf, sizeof buf, "%d:%02d", whole / 60, whole % 60);
   d.drawString(buf, cx, 66, whole < 100 ? 8 : 7);
 
-  drawFit(urgencyShortMessage(minutes, v.settings->idealMinutes), cx, 118, 4, widthFor(118, 22));
+  drawFit(urgencyShortMessage(whole, v.settings->bands), cx, 118, 4, widthFor(118, 22));
 
+  // Departure time (already the delayed time for live trains) and either the
+  // last stop or what's wrong.
   fmtClock((time_t)t.dep, clock, sizeof clock, false);
-  snprintf(buf, sizeof buf, "%s %s", clock, termName(t, true));
+  if (t.live && t.bus()) snprintf(buf, sizeof buf, "%s BUS", clock);
+  else if (t.live && t.late()) snprintf(buf, sizeof buf, "%s +%d late", clock, t.lateMinutes());
+  else snprintf(buf, sizeof buf, "%s %s", clock, termName(t, true));
   drawFit(buf, cx, 138, 2, widthFor(138, 14));
 }
 
-void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, float minutes, int whole) {
+void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   TFT_eSPI& d = g();
   const Departure& t = v.trains[0];
   const int W = d.width(), H = d.height();
@@ -225,6 +241,8 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, float minutes, 
   StationInfo here = stationAt(stationIndex(v.settings->query.originStop));
 
   d.fillScreen(bg);
+  if (disrupted(t))
+    for (int i = 0; i < 4; i++) d.drawRect(i, i, W - 2 * i, H - 2 * i, kAmber);
   d.setTextColor(fg, bg);
 
   // Header: where and which way, and the time.
@@ -260,12 +278,15 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, float minutes, 
 
   // Coaching message.
   d.setTextDatum(MC_DATUM);
-  drawFit(urgencyMessage(minutes, v.settings->idealMinutes), W / 2, small ? 86 : 162, 4, W - 8);
+  drawFit(urgencyMessage(whole, v.settings->bands), W / 2, small ? 86 : 162, 4, W - 8);
 
   // Departure and where the train goes.
   fmtClock((time_t)t.dep, t1, sizeof t1, true);
   fmtClock((time_t)t.arr, t2, sizeof t2, false);
-  snprintf(buf, sizeof buf, small ? "Leaves %s, %s %s" : "Leaves %s  -  %s %s", t1, termName(t, small), t2);
+  if (t.live && t.bus()) snprintf(buf, sizeof buf, "Bus replaces the %s train", t1);
+  else if (t.live && t.late())
+    snprintf(buf, sizeof buf, small ? "Leaves %s, %d min late" : "Leaves %s  -  %d min late", t1, t.lateMinutes());
+  else snprintf(buf, sizeof buf, small ? "Leaves %s, %s %s" : "Leaves %s  -  %s %s", t1, termName(t, small), t2);
   drawFit(buf, W / 2, small ? 107 : 194, 2, W - 8);
 
   // Footer: the train after, and where the data came from.
@@ -277,9 +298,11 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, float minutes, 
     snprintf(buf, sizeof buf, "Then %s (%d min)", t1, (int)((v.trains[1].dep - v.now) / 60));
     d.drawString(buf, 6, fy, 2);
   }
-  const char* src = v.live ? "LIVE" : !v.wifiOk ? "NO WIFI" : v.pastEnd ? "SCHED*" : "SCHED";
+  const char* src = !v.wifiOk ? "NO WIFI" : v.live ? "LIVE" : v.pastEnd ? "SCHED*" : "SCHED";
+  if (t.live && t.track[0]) snprintf(buf, sizeof buf, "Trk %s  %s", t.track, src);
+  else snprintf(buf, sizeof buf, "%s", src);
   d.setTextDatum(MR_DATUM);
-  d.drawString(src, W - 6, fy, 2);
+  d.drawString(buf, W - 6, fy, 2);
 }
 
 }  // namespace
@@ -334,12 +357,12 @@ void displayBoard(const BoardView& v) {
     displayMessage("No trains", "None in the timetable");
     return;
   }
-  float minutes = (float)(v.trains[0].dep - v.now) / 60.0f;
+  // Whole minutes drive both the number and the color, so they always agree.
   int whole = (int)((v.trains[0].dep - v.now) / 60);
-  Rgb bg = urgencyColor(minutes, v.settings->idealMinutes);
+  Rgb bg = urgencyColor(whole, v.settings->bands);
   uint16_t bg565 = toRgb565(bg), fg565 = toRgb565(textColorFor(bg));
-  if (kRound) drawRoundBoard(v, bg565, fg565, minutes, whole);
-  else drawRectBoard(v, bg565, fg565, minutes, whole);
+  if (kRound) drawRoundBoard(v, bg565, fg565, whole);
+  else drawRectBoard(v, bg565, fg565, whole);
   present();
   setLed(bg);
 }
@@ -349,15 +372,19 @@ void displayQr(const char* qrText, const char* caption, const char* const* lines
   int W = d.width(), H = d.height();
   d.setTextDatum(MC_DATUM);
   if (kRound) {
-    // White disc, QR in the middle, caption below.
+    // White disc; 96 px code centered at y=71 (corners 5 px inside the
+    // circle), caption in font 4 below with a 6 px gap.
     g().fillScreen(TFT_WHITE);
-    drawQr(qrText, W / 2 - 54, H / 2 - 58, 108);
+    drawQr(qrText, W / 2 - 48, 71 - 48, 96);
     d.setTextColor(TFT_BLACK, TFT_WHITE);
-    drawFit(caption, W / 2, H - 24, 2, widthFor(H - 24, 14));
+    drawFit(caption, W / 2, 137, 4, widthFor(137, 24));
   } else {
+    // As big as the screen allows, on a white square with a quiet zone.
     g().fillScreen(TFT_BLACK);
-    int q = H - 8 < W / 2 ? H - 8 : W / 2;
-    drawQr(qrText, 4, (H - q) / 2, q);
+    int q = H - 4 < W / 2 ? H - 4 : W / 2;
+    d.fillRect(2, (H - q) / 2, q, q, TFT_WHITE);
+    int margin = q / 14;
+    drawQr(qrText, 2 + margin, (H - q) / 2 + margin, q - 2 * margin);
     int tx = q + 10, tw = W - tx - 4;
     d.setTextDatum(TL_DATUM);
     d.setTextColor(TFT_WHITE, TFT_BLACK);

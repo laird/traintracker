@@ -14,7 +14,8 @@ void loadSettings(Settings& s) {
   s.query.originStop = p.getUShort("stop", s.query.originStop);
   s.query.route = p.getUChar("route", s.query.route);
   s.query.inbound = p.getBool("inbound", s.query.inbound);
-  s.idealMinutes = p.getUChar("ideal", s.idealMinutes);
+  s.bands.red = p.getUChar("red", s.bands.red);
+  s.bands.green = p.getUChar("green", s.bands.green);
   s.minMinutes = p.getUChar("min", s.minMinutes);
   p.end();
 }
@@ -27,7 +28,8 @@ void saveSettings(const Settings& s) {
   p.putUShort("stop", s.query.originStop);
   p.putUChar("route", s.query.route);
   p.putBool("inbound", s.query.inbound);
-  p.putUChar("ideal", s.idealMinutes);
+  p.putUChar("red", s.bands.red);
+  p.putUChar("green", s.bands.green);
   p.putUChar("min", s.minMinutes);
   p.end();
 }

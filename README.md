@@ -2,39 +2,62 @@
 
 A small ESP32 display that shows **the next Metro-North train from your
 station**. The whole screen changes color with the time left before it
-leaves. **Your ideal time (10 minutes by default) is pure green.**
+leaves:
+
+| Minutes left | Color | Says |
+|---|---|---|
+| 10 or less | **red** | Run! (too late to walk it) |
+| 11 – 15 | **green** | Leave now |
+| 16 – 20 | blue | Get ready |
+| more | deeper blue | Relax |
+
+The color follows the whole minutes on screen, so the number and the color
+always agree. Both limits can be changed on the setup page.
 
 Built for the **Waveshare ESP32-C3-LCD-0.71** (0.71" round 160×160 screen).
 It also runs on the ESP32 "Cheap Yellow Display" and the LilyGO T-Display.
 
-![Round screen mockups: 4, 10, 13 and 27 minutes, then the two setup QR codes](docs/round-screens.png)
+![Round screen examples](docs/round-screens.png)
 
-*Mockups drawn with TFT_eSPI's real fonts and the same layout as the firmware
-(`tools/mockup/render.py`).*
+*Exact renderings: TFT_eSPI's real fonts and the firmware's layout
+(`tools/mockup/render.py`). The screen is about 18 mm across.*
 
-| Minutes left | Color | Says |
-|---|---|---|
-| under half the ideal | red | Run! |
-| up to ideal − 1.5 | orange → yellow | Hurry! |
-| ideal ± 1.5 | **green** | Leave now |
-| up to ideal + 5 | green → teal | Get ready |
-| more | teal → blue → indigo | Relax |
+### Reading the round screen
 
-The round screen shows the current time with a data-source mark beside it:
-* ● live data
-* ○ timetable only
-* × no Wi-Fi
+* **Top:** the current time, plus the platform **track** once the railroad
+  announces it. The mark to the left is where the data came from:
+  * ● live
+  * ○ timetable only
+  * × no Wi-Fi
+* **Middle:** whole minutes until the train leaves, or h:mm when it is
+  100+ minutes away.
+* **Below:** what to do, then the departure time and the train's last stop.
 
-Below the clock are the minutes left, what to do, and the departure time with
-the train's last stop.
+### Delays and bus substitutions
+
+The live feed gives each train's delay. It also gives the railroad's own
+status at your station: On-Time, Late, Arriving, Departed or Bus.
+
+* **Delays:** the countdown and its color always use the train's current
+  expected time, so "leave now" stays right. A train 2 or more minutes late
+  gets an **amber ring** around the screen. The bottom line changes to the
+  new time and the delay, such as `9:27 +5 late`. MNR itself calls a train
+  1 minute late "On-Time", so that gets no ring.
+* **Buses:** the same amber ring and `9:22 BUS`.
+* **Departed or cancelled:** dropped, and the next train is shown.
+
+The amber ring is deliberately not one of the band colors. It reads as
+"something's off" whatever color the screen is.
 
 ## Setting it up (no computer needed)
 
 1. **Power it on.** With no settings saved, the screen shows a QR code.
-2. **Scan the QR code with your phone's camera.** It joins the tracker's own
-   setup Wi-Fi, named `TrainTracker-XXXX`.
-   On the bigger screens, the network name and password are also printed next
-   to the code.
+2. **Scan the code labeled SETUP with your phone's camera.** It joins the
+   tracker's own setup Wi-Fi, named `TT-XXX`.
+   * The name is short on purpose: it keeps the QR code to 25×25 modules,
+     which is as big as each module can be on a 0.71" screen.
+   * The password is random each boot.
+   * The bigger screens also print the name and password.
 3. **Fill in the page that opens**, the same way a hotel Wi-Fi login page pops
    up. If it doesn't open, the screen switches to a second QR code that opens
    `http://192.168.4.1/`. Choose:
@@ -42,10 +65,12 @@ the train's last stop.
    * the **line**, or "Any line"
    * the **station**
    * the **direction**: toward NYC (Grand Central) or away
-   * the **ideal minutes**: when the screen is green
+   * the **color limits**: red at or under (10) and green up to (15)
    * **hide trains under N minutes**: trains you can't make anyway
 4. **Tap Save.** The tracker restarts, joins your Wi-Fi and starts counting
    down.
+
+![Setup and other screens](docs/round-setup.png)
 
 <img src="docs/setup-page.png" alt="The setup page on a phone" width="300">
 
@@ -72,7 +97,8 @@ every 3 minutes.
     to Grand Central. On the Metro-North timetable this matches the official
     `direction_id` for all 386,461 stop-to-stop hops, including the branch
     shuttles.
-  * Delays and cancellations are included.
+  * Delays, cancellations, the track and the railroad's status come from
+    the feed's `delay` field and the MTA railroad extension (field 1005).
 * **Timetable fallback:** `lib/traincore/network_data.h` has every
   departure from all 111 stations, about 520 KB in flash. It is used when
   Wi-Fi or the feed is down. It also fills in trains beyond the feed's
@@ -119,6 +145,23 @@ off-screen and pushed at once, so there is no flicker.
 | `MDNS_NAME` | `traintracker` | `http://<name>.local/` on your network |
 | `GC9D01_MADCTL` | `0x00` | Set `0x08` if red and blue are swapped on the round screen |
 
+## What the feed covers
+
+The Metro-North feed covers its six lines east of the Hudson:
+* Hudson
+* Harlem
+* New Haven
+* New Canaan
+* Danbury
+* Waterbury
+
+It does not cover Port Jervis or Pascack Valley, which NJ Transit runs for
+Metro-North.
+
+The MTA also publishes **LIRR** and **subway** feeds in the same format,
+also with no key. A version for those needs their GTFS station data and a
+different "toward the city" hub.
+
 ## Updating the timetable
 
 Metro-North publishes new timetables a few times a year. The bundled one
@@ -157,5 +200,5 @@ These run on your computer, not the board. They cover:
   `-D TFT_INVERSION_ON=1`.
 * **Shows ○ / `SCHED` with Wi-Fi up:** `pio device monitor` prints the HTTP
   status, or the decode error, for each fetch.
-* **Phone didn't open the setup page:** after joining `TrainTracker-XXXX`,
-  scan the second QR code, or browse to `http://192.168.4.1/`.
+* **Phone didn't open the setup page:** after joining `TT-XXX`, scan the
+  second QR code, or browse to `http://192.168.4.1/`.

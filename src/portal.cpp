@@ -34,8 +34,9 @@ input,select{width:100%;font:inherit;padding:10px;border:1px solid var(--line);b
 .row{display:flex;gap:12px}.row>div{flex:1}.radio{display:flex;gap:8px;align-items:center;margin:8px 0;color:var(--ink);font-size:16px}
 .radio input{width:auto}button{width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:10px;background:var(--accent);color:#fff}
 button.link{background:none;color:var(--accent);width:auto;padding:4px 0;font-weight:500}
-.hint{font-size:13px;color:var(--muted);margin-top:4px}.scale{height:10px;border-radius:5px;margin-top:8px;
-background:linear-gradient(90deg,#c80000 0%,#ff3c00 12%,#ffc800 19%,#00d246 25%,#00b4aa 37%,#0064e6 55%,#3c2896 88%)}
+.hint{font-size:13px;color:var(--muted);margin-top:6px}
+.bands{display:flex;margin-top:12px;border-radius:8px;overflow:hidden;font-size:13px;font-weight:600;color:#fff;text-align:center}
+.bands span{flex:1;padding:6px 2px}.r{background:#d21414}.g{background:#00be46}.b{background:linear-gradient(90deg,#146eeb,#282896)}
 </style></head><body><main>
 <h1>Train Tracker</h1><p class="sub">Pick your Wi-Fi and the train to watch.</p>
 <form method="post" action="/save" id="f">
@@ -54,11 +55,12 @@ background:linear-gradient(90deg,#c80000 0%,#ff3c00 12%,#ffc800 19%,#00d246 25%,
 <label class="radio"><input type="radio" name="dir" value="in"> Toward NYC (Grand Central)</label>
 <label class="radio"><input type="radio" name="dir" value="out"> Away from NYC</label>
 </fieldset>
-<fieldset><legend>Timing</legend>
-<div class="row"><div><label for="ideal">Ideal minutes</label><input id="ideal" name="ideal" type="number" min="1" max="60"></div>
-<div><label for="min">Hide trains under</label><input id="min" name="min" type="number" min="0" max="30"></div></div>
-<div class="scale"></div>
-<div class="hint">The screen is green when the train leaves in the ideal number of minutes (your time to get to the platform), red when it's too soon, blue when you have time to spare.</div>
+<fieldset><legend>Colors</legend>
+<div class="row"><div><label for="red">Red at or under</label><input id="red" name="red" type="number" min="0" max="60"></div>
+<div><label for="green">Green up to</label><input id="green" name="green" type="number" min="1" max="90"></div></div>
+<label for="min">Hide trains leaving in under</label><input id="min" name="min" type="number" min="0" max="30">
+<div class="bands"><span class="r" id="lr"></span><span class="g" id="lg"></span><span class="b" id="lb"></span></div>
+<div class="hint">Minutes until the train leaves. Set red to the time it takes you to get to the platform: green means leave now.</div>
 </fieldset>
 <button type="submit">Save</button>
 </form></main>
@@ -75,9 +77,11 @@ function stations(){const r=+$('line').value,s=$('stop'),cur=+(s.value||D.cfg.st
 fetch('/api/config').then(r=>r.json()).then(d=>{D=d;const c=d.cfg;
  opt($('line'),0,'Any line',c.route===0);d.lines.forEach(l=>opt($('line'),l[0],l[1],l[0]===c.route));stations();
  document.querySelector('input[name=dir][value='+(c.inbound?'in':'out')+']').checked=true;
- $('ideal').value=c.ideal;$('min').value=c.min;nets(d.networks,c.ssid);
+ $('red').value=c.red;$('green').value=c.green;$('min').value=c.min;legend();nets(d.networks,c.ssid);
  if(!d.networks.length)$('rescan').click()});  // first scan may still be running
-$('net').onchange=pickNet;$('line').onchange=stations;
+function legend(){const r=+$('red').value,g=Math.max(+$('green').value,r+1);
+ $('lr').textContent='\u2264 '+r+' min';$('lg').textContent=(r+1)+'\u2013'+g;$('lb').textContent=(g+1)+'+'}
+$('net').onchange=pickNet;$('line').onchange=stations;$('red').oninput=$('green').oninput=legend;
 $('rescan').onclick=()=>{const was=$('net').value,typed=$('ssid').value;$('rescan').textContent='Scanning...';
  fetch('/api/scan').then(r=>r.json()).then(l=>{nets(l,was||D.cfg.ssid);if(!was){$('net').value='';pickNet();$('ssid').value=typed}
  $('rescan').textContent='Scan again'})};
@@ -133,7 +137,7 @@ void handleConfig() {
   out.reserve(5000);
   out += "{\"cfg\":{\"ssid\":\"" + jsonEscape(s.ssid) + "\",\"hasPassword\":" + (s.password[0] ? "true" : "false") +
          ",\"stop\":" + s.query.originStop + ",\"route\":" + s.query.route +
-         ",\"inbound\":" + (s.query.inbound ? "true" : "false") + ",\"ideal\":" + s.idealMinutes +
+         ",\"inbound\":" + (s.query.inbound ? "true" : "false") + ",\"red\":" + s.bands.red + ",\"green\":" + s.bands.green +
          ",\"min\":" + s.minMinutes + "},\"lines\":[";
   for (int i = 0; i < numLines(); i++) {
     if (i) out += ',';
@@ -158,7 +162,7 @@ void handleScan() {
 void handleSave() {
   Settings s = *gSettings;
   // ssid before password (see applyFormField).
-  static const char* const kOrder[] = {"ssid", "password", "stop", "route", "dir", "ideal", "min"};
+  static const char* const kOrder[] = {"ssid", "password", "stop", "route", "dir", "red", "green", "min"};
   for (const char* k : kOrder)
     if (server.hasArg(k)) applyFormField(s, k, server.arg(k).c_str());
   const char* err = validateSettings(s);

@@ -10,7 +10,7 @@ import pathlib
 import sys
 
 import qrcode
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from tftfonts import TftFonts  # noqa: E402
@@ -18,10 +18,18 @@ from tftfonts import TftFonts  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 FONTS = TftFonts(ROOT / ".pio/libdeps/c3round/TFT_eSPI/Fonts")
 W = H = 160
+RED, GREEN = 10, 15  # default bands
 
-# Same stops as lib/traincore/urgency.cpp.
-STOPS = [(-0.70, (200, 0, 0)), (-0.50, (255, 60, 0)), (-0.25, (255, 200, 0)), (0, (0, 210, 70)),
-         (0.5, (0, 180, 170)), (1.2, (0, 100, 230)), (2.5, (60, 40, 150))]
+
+# ---- same color rules as lib/traincore/urgency.cpp
+def urgency(m):
+    if m <= RED:
+        return (210, 20, 20)
+    if m <= GREEN:
+        return (0, 190, 70)
+    t = min(1, (m - GREEN - 1) / 30)
+    a, b = (20, 110, 235), (40, 40, 150)
+    return tuple(int(p + (q - p) * t + .5) for p, q in zip(a, b))
 
 
 def rgb565(c):  # what the panel can actually show
@@ -29,26 +37,15 @@ def rgb565(c):  # what the panel can actually show
     return (r & 0xF8 | r >> 5, g & 0xFC | g >> 6, b & 0xF8 | b >> 5)
 
 
-def urgency(m, ideal=10):
-    x = (m - ideal) / ideal
-    if x <= STOPS[0][0]:
-        return STOPS[0][1]
-    for (a, ca), (b, cb) in zip(STOPS, STOPS[1:]):
-        if x <= b:
-            t = (x - a) / (b - a)
-            return tuple(int(p + (q - p) * t + 0.5) for p, q in zip(ca, cb))
-    return STOPS[-1][1]
-
-
 def text_on(c):
-    return (0, 0, 0) if (299 * c[0] + 587 * c[1] + 114 * c[2]) / 1000 > 140 else (255, 255, 255)
+    return (0, 0, 0) if (299 * c[0] + 587 * c[1] + 114 * c[2]) / 1000 > 150 else (255, 255, 255)
 
 
-def short_msg(m, i=10):
-    return "Run!" if m < i * .5 else "Hurry!" if m < i - 1.5 else "Leave now" if m <= i + 1.5 else \
-        "Get ready" if m <= i + 5 else "Relax"
+def short_msg(m):
+    return "Run!" if m <= RED else "Leave now" if m <= GREEN else "Get ready" if m <= GREEN + 5 else "Relax"
 
 
+# ---- same geometry helpers as src/display.cpp
 def half_width(y):
     dy = abs(y - H / 2)
     return 0 if dy >= 80 else int(math.sqrt(80 * 80 - dy * dy))
@@ -58,34 +55,58 @@ def width_for(y, h):
     return 2 * min(half_width(y - h // 2), half_width(y + h // 2)) - 2
 
 
-def draw_fit(img, s, x, y, font, max_w, color):
+def draw_fit(img, s, x, y, font, max_w, color, datum="MC"):
     if font != 2 and FONTS.width(s, font) > max_w:
         font = 2
     while len(s) > 2 and FONTS.width(s, font) > max_w:
         s = s[:-3] + ".."
-    FONTS.draw(img, s, x, y, font, color, "MC")
+    FONTS.draw(img, s, x, y, font, color, datum)
 
 
-def board(minutes, clock, dep, term, live=True):
+AMBER = (255, 190, 0)
+
+
+def alert_ring(img):
+    """Solid amber ring, 6 px, at the edge: the train is late or replaced by a bus.
+    Drawn like the firmware: fill the disc amber, then the inner disc in the background."""
+    d = ImageDraw.Draw(img)
+    bg = img.getpixel((80, 80))
+    d.ellipse((0, 0, 159, 159), fill=rgb565(AMBER))
+    d.ellipse((6, 6, 153, 153), fill=bg)
+
+
+def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wifi=True):
     bg = rgb565(urgency(minutes))
     fg = text_on(urgency(minutes))
     img = Image.new("RGB", (W, H), bg)
+    if bus or late >= 2:
+        alert_ring(img)
     d = ImageDraw.Draw(img)
-    FONTS.draw(img, clock, 85, 22, 2, fg, "MC")
-    mx = 85 - FONTS.width(clock, 2) // 2 - 8
-    if live:
-        d.ellipse((mx - 3, 20, mx + 3, 26), fill=fg)
+    top = clock + (f"  Trk {track}" if track else "")
+    FONTS.draw(img, top, 85, 22, 2, fg, "MC")
+    mx, my = 85 - FONTS.width(top, 2) // 2 - 8, 23
+    if not wifi:
+        d.line((mx - 3, my - 3, mx + 3, my + 3), fill=fg)
+        d.line((mx - 3, my + 3, mx + 3, my - 3), fill=fg)
+    elif live:
+        d.ellipse((mx - 3, my - 3, mx + 3, my + 3), fill=fg)
     else:
-        d.ellipse((mx - 3, 20, mx + 3, 26), outline=fg)
+        d.ellipse((mx - 3, my - 3, mx + 3, my + 3), outline=fg)
     whole = int(minutes)
     num = str(whole) if whole < 100 else f"{whole // 60}:{whole % 60:02d}"
     FONTS.draw(img, num, 80, 66, 8 if whole < 100 else 7, fg, "MC")
-    draw_fit(img, short_msg(minutes), 80, 118, 4, width_for(118, 22), fg)
-    draw_fit(img, f"{dep} {term}", 80, 138, 2, width_for(138, 14), fg)
+    draw_fit(img, short_msg(whole), 80, 118, 4, width_for(118, 22), fg)
+    if bus:
+        bottom = f"{dep} BUS"
+    elif late >= 2:
+        bottom = f"{dep} +{late} late"
+    else:
+        bottom = f"{dep} {term}"
+    draw_fit(img, bottom, 80, 138, 2, width_for(138, 14), fg)
     return img
 
 
-def qr_screen(text, caption):
+def qr_screen(text, label="SETUP"):
     img = Image.new("RGB", (W, H), (255, 255, 255))
     d = ImageDraw.Draw(img)
     q = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L, border=0)
@@ -93,21 +114,34 @@ def qr_screen(text, caption):
     q.make(fit=True)
     m = q.get_matrix()
     n = len(m)
-    box_x, box_y, max_size = W // 2 - 54, H // 2 - 58, 108
-    scale = max(1, max_size // (n + 2))
-    size = (n + 2) * scale
-    x0 = box_x + (max_size - size) // 2 + scale
-    y0 = box_y + (max_size - size) // 2 + scale
+    size = 96  # same as display.cpp: fractional module size, 6 px gap above the label
+    x0, y0 = 80 - size // 2, 71 - size // 2
+    edge = [i * size // n for i in range(n + 1)]
     for y in range(n):
         for x in range(n):
             if m[y][x]:
-                d.rectangle((x0 + x * scale, y0 + y * scale, x0 + x * scale + scale - 1, y0 + y * scale + scale - 1),
-                            fill=(0, 0, 0))
-    draw_fit(img, caption, 80, H - 24, 2, width_for(H - 24, 14), (0, 0, 0))
+                d.rectangle((x0 + edge[x], y0 + edge[y], x0 + edge[x + 1] - 1, y0 + edge[y + 1] - 1), fill=(0, 0, 0))
+    FONTS.draw(img, label, 80, 137, 4, (0, 0, 0), "MC")
     return img
 
 
-def round_mask(img, scale, bezel=(28, 28, 30)):
+def message(title, detail):
+    img = Image.new("RGB", (W, H), (0, 0, 0))
+    draw_fit(img, title, 80, 66, 4, width_for(66, 22), (255, 255, 255))
+    draw_fit(img, detail, 80, 96, 2, width_for(96, 14), (198, 198, 198))
+    return img
+
+
+def info(lines):
+    img = Image.new("RGB", (W, H), (0, 0, 0))
+    y = 80 - (len(lines) - 1) * 10
+    for i, s in enumerate(lines):
+        draw_fit(img, s, 80, y, 2, width_for(y, 14), (255, 255, 255) if i == 0 else (198, 198, 198))
+        y += 20
+    return img
+
+
+def round_mask(img, scale, bezel):
     big = img.resize((W * scale, H * scale), Image.NEAREST)
     out = Image.new("RGB", big.size, bezel)
     mask = Image.new("L", big.size, 0)
@@ -116,22 +150,48 @@ def round_mask(img, scale, bezel=(28, 28, 30)):
     return out
 
 
-def main(out_path):
-    screens = [
-        board(4.5, "9:17", "9:22", "GCT"),
-        board(10.2, "9:11", "9:22", "GCT"),
-        board(13, "9:09", "9:22", "GCT"),
-        board(27, "9:26", "9:53", "GCT", live=False),
-        qr_screen("WIFI:T:WPA;S:TrainTracker-1A2B;P:train1a2b;;", "Scan to set up"),
-        qr_screen("http://192.168.4.1/", "Open page"),
-    ]
-    scale, pad = 2, 20
-    sheet = Image.new("RGB", (pad + len(screens) * (W * scale + pad), H * scale + 2 * pad), (40, 40, 44))
-    for i, s in enumerate(screens):
-        sheet.paste(round_mask(s, scale, (40, 40, 44)), (pad + i * (W * scale + pad), pad))
-    sheet.save(out_path)
+def sheet(items, out_path, cols=4, scale=2):
+    """items: list of (image, caption)."""
+    bg, ink = (32, 33, 37), (225, 227, 232)
+    try:
+        cap_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 17)
+    except OSError:
+        cap_font = ImageFont.load_default()
+    pad, cap_h = 24, 52
+    cell = W * scale
+    rows = (len(items) + cols - 1) // cols
+    out = Image.new("RGB", (pad + cols * (cell + pad), pad + rows * (cell + cap_h + pad)), bg)
+    d = ImageDraw.Draw(out)
+    for i, (img, cap) in enumerate(items):
+        x = pad + (i % cols) * (cell + pad)
+        y = pad + (i // cols) * (cell + cap_h + pad)
+        out.paste(round_mask(img, scale, bg), (x, y))
+        for j, line in enumerate(cap.split("\n")):
+            d.text((x + cell / 2, y + cell + 8 + j * 21), line, font=cap_font, fill=ink, anchor="ma")
+    out.save(out_path)
     print("wrote", out_path)
 
 
+def main(out_dir):
+    out_dir = pathlib.Path(out_dir)
+    sheet([
+        (board(8, "9:14", "9:22", "GCT"), "8 min: red\n(10 or less)"),
+        (board(13, "9:09", "9:22", "GCT"), "13 min: green\n(11-15: leave now)"),
+        (board(19, "9:03", "9:22", "GCT"), "19 min: blue"),
+        (board(45, "9:08", "9:53", "GCT"), "45 min: deeper blue"),
+        (board(12, "9:15", "9:27", "", late=5, track="2"), "Running 5 min late\n(countdown uses new time)"),
+        (board(9, "9:13", "9:22", "", bus=True), "Bus replacing\nthe train"),
+        (board(26, "9:27", "9:53", "GCT", live=False), "Timetable only\n(live feed down)"),
+        (board(135, "5:04", "7:19", "GCT", live=False, wifi=False), "Overnight, no Wi-Fi\n(2 h 15 min)"),
+    ], out_dir / "round-screens.png")
+    sheet([
+        (qr_screen("WIFI:T:WPA;S:TT-A2B;P:3fa2b19c;;"), "Setup 1: scan to join\nthe tracker's Wi-Fi"),
+        (qr_screen("http://192.168.4.1/"), "Setup 2: if the page\ndidn't pop up"),
+        (message("Connecting", "HomeNet"), "Joining your Wi-Fi"),
+        (info(["Irvington", "Hudson, to NYC", "Settings:", "traintracker.local", "192.168.1.42"]),
+         "Short press BOOT"),
+    ], out_dir / "round-setup.png")
+
+
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "round-screens.png")
+    main(sys.argv[1] if len(sys.argv) > 1 else ".")

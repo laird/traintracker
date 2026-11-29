@@ -25,10 +25,22 @@ struct Pb {
   void m(uint32_t f, const Pb& sub) { key(f, 2); varint(sub.b.size()); b.insert(b.end(), sub.b.begin(), sub.b.end()); }
 };
 
-Pb stu(const char* stop, uint64_t t, uint64_t rel = 0) {
-  Pb ev; ev.u(2, t);
+Pb stu(const char* stop, uint64_t t, uint64_t rel = 0, int delay = 0, const char* track = nullptr,
+       const char* status = nullptr) {
+  Pb ev;
+  if (delay) ev.u(1, (uint64_t)(int64_t)delay);
+  ev.u(2, t);
   Pb p; p.m(2, ev); p.m(3, ev); p.s(4, stop);
   if (rel) p.u(5, rel);
+  if (track || status) {  // MTA railroad extension, sent twice like the real feed
+    Pb x;
+    if (track) x.s(1, track);
+    if (status) x.s(2, status);
+    p.m(1005, x);
+    Pb y;
+    if (track) y.s(1, track);
+    p.m(1005, y);
+  }
   return p;
 }
 
@@ -99,6 +111,32 @@ void test_synthetic_feed() {
   TEST_ASSERT_EQUAL(0, n);
 }
 
+void test_delay_track_status() {
+  Pb f = feed({
+      entity("LATE", {stu("27", 1000), stu("25", 1400, 0, 300, "2", "Late"), stu("1", 4300, 0, 300)}),
+      entity("BUS", {stu("25", 1500, 0, 0, nullptr, "Bus"), stu("1", 4500)}),
+      entity("GONE", {stu("25", 1100, 0, 0, "1", "Departed"), stu("1", 4100)}),
+      entity("EARLY", {stu("25", 1600, 0, -60, "1", "On-Time"), stu("1", 4600)}),
+  });
+  Departure out[8];
+  int n = 0;
+  MemorySource src(f.b.data(), f.b.size());
+  GtfsRtResult r = parseGtfsRt(src, f.b.size(), irvingtonIn(), 0, out, &n, 8);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+  TEST_ASSERT_EQUAL(3, n);  // GONE has departed
+  TEST_ASSERT_EQUAL_STRING("LATE", out[0].trip);
+  TEST_ASSERT_EQUAL(300, out[0].delaySec);
+  TEST_ASSERT_TRUE(out[0].late());
+  TEST_ASSERT_EQUAL(5, out[0].lateMinutes());
+  TEST_ASSERT_EQUAL_STRING("2", out[0].track);
+  TEST_ASSERT_EQUAL_STRING("Late", out[0].status);
+  TEST_ASSERT_EQUAL_STRING("BUS", out[1].trip);
+  TEST_ASSERT_TRUE(out[1].bus());
+  TEST_ASSERT_FALSE(out[1].late());
+  TEST_ASSERT_EQUAL(-60, out[2].delaySec);
+  TEST_ASSERT_FALSE(out[2].late());
+}
+
 void test_truncated_feed() {
   Pb f = feed({entity("SB1", {stu("25", 1100), stu("1", 4000)})});
   Departure out[4];
@@ -145,9 +183,11 @@ void test_real_feed() {
     time_t t = (time_t)out[i].dep;
     struct tm lt;
     localtime_r(&t, &lt);
-    printf("  %02d:%02d  trip %s  to %s, %lld min ride\n", lt.tm_hour, lt.tm_min, out[i].trip,
-           stationAt(out[i].term).name, (long long)(out[i].arr - out[i].dep) / 60);
+    printf("  %02d:%02d  trip %s  to %s, %lld min ride, delay %ds, track '%s', status '%s'\n", lt.tm_hour,
+           lt.tm_min, out[i].trip, stationAt(out[i].term).name, (long long)(out[i].arr - out[i].dep) / 60,
+           (int)out[i].delaySec, out[i].track, out[i].status);
     TEST_ASSERT_EQUAL_STRING("Grand Central", stationAt(out[i].term).name);
+    TEST_ASSERT_TRUE(out[i].status[0] != 0);  // MNR always sends a status
     TEST_ASSERT_GREATER_THAN(15 * 60, out[i].arr - out[i].dep);  // Irvington -> GCT is ~45-60 min
     TEST_ASSERT_LESS_THAN(90 * 60, out[i].arr - out[i].dep);
     if (i) TEST_ASSERT_TRUE(out[i].dep >= out[i - 1].dep);
@@ -199,6 +239,33 @@ void test_schedule_past_end_uses_weekday() {
   ScheduleInfo info = addScheduled(irvingtonIn(), localTime(2027, 9, 6, 7, 0), out, &n, 2);
   TEST_ASSERT_TRUE(info.pastEnd);
   TEST_ASSERT_EQUAL(2, n);
+}
+
+void test_real_feed_delay() {
+  // Second capture: train 3278962 (New Haven line) was 60 s late at stop 188.
+  FILE* fp = fopen("test/data/mnr2.pb", "rb");
+  if (!fp) TEST_IGNORE_MESSAGE("no test/data/mnr2.pb");
+  std::vector<uint8_t> buf(1 << 20);
+  size_t len = fread(buf.data(), 1, buf.size(), fp);
+  fclose(fp);
+  Query q;
+  q.originStop = 188;
+  q.route = 3;
+  q.inbound = true;
+  Departure out[16];
+  int n = 0;
+  MemorySource src(buf.data(), len);
+  GtfsRtResult r = parseGtfsRt(src, len, q, 0, out, &n, 16);
+  TEST_ASSERT_TRUE(r.ok);
+  bool found = false;
+  for (int i = 0; i < n; i++)
+    if (!strcmp(out[i].trip, "3278962")) {
+      found = true;
+      TEST_ASSERT_EQUAL(60, out[i].delaySec);
+      TEST_ASSERT_FALSE(out[i].late());  // 1 minute counts as on time
+      TEST_ASSERT_EQUAL_STRING("Arriving", out[i].status);  // approaching stop 188 at capture time
+    }
+  TEST_ASSERT_TRUE(found);
 }
 
 void test_real_feed_all_stations() {
@@ -260,7 +327,7 @@ void test_settings_form() {
   Settings s;
   struct { const char* k; const char* v; } form[] = {
       {"ssid", "My Net"}, {"password", "p@ss word"}, {"stop", "124"}, {"route", "4"},
-      {"dir", "out"}, {"ideal", "99"}, {"min", "2"}};
+      {"dir", "out"}, {"red", "8"}, {"green", "8"}, {"min", "2"}};
   for (auto& f : form) {
     applyFormField(s, f.k, f.v);
   }
@@ -270,7 +337,8 @@ void test_settings_form() {
   TEST_ASSERT_EQUAL(124, s.query.originStop);
   TEST_ASSERT_EQUAL(4, s.query.route);
   TEST_ASSERT_FALSE(s.query.inbound);
-  TEST_ASSERT_EQUAL(60, s.idealMinutes);  // clamped
+  TEST_ASSERT_EQUAL(8, s.bands.red);
+  TEST_ASSERT_EQUAL(9, s.bands.green);  // must be above red
   TEST_ASSERT_EQUAL(2, s.minMinutes);
 
   applyFormField(s, "ssid", "My Net");
@@ -293,33 +361,39 @@ void test_wifi_qr_text() {
   TEST_ASSERT_EQUAL_STRING("WIFI:T:WPA;S:TrainTracker-1A2B;P:train1a2b;;", buf);
   TEST_ASSERT_TRUE(wifiQrText("a;b", "", buf, sizeof buf));
   TEST_ASSERT_EQUAL_STRING("WIFI:T:nopass;S:a\\;b;;", buf);
+  // The device's setup network ("TT-XXX" + 8 hex chars) must stay within 32
+  // bytes: the most a version 2 (25x25) QR code holds, the size the round screen shows.
+  TEST_ASSERT_TRUE(wifiQrText("TT-A2B", "3fa2b19c", buf, sizeof buf));
+  TEST_ASSERT_EQUAL(32, (int)strlen(buf));
   TEST_ASSERT_FALSE(wifiQrText("long-network-name", "long-password", buf, 20));
   TEST_ASSERT_EQUAL(19, (int)strlen(buf));
 }
 
 void test_colors() {
-  Rgb ideal = urgencyColor(10);
-  TEST_ASSERT_EQUAL(0, ideal.r);
-  TEST_ASSERT_EQUAL(210, ideal.g);
-  Rgb late = urgencyColor(1);
-  TEST_ASSERT_EQUAL(200, late.r);
-  TEST_ASSERT_EQUAL(0, late.g);
-  Rgb hurry = urgencyColor(7.5f);
-  TEST_ASSERT_EQUAL(255, hurry.r);
-  TEST_ASSERT_EQUAL(200, hurry.g);
-  Rgb far = urgencyColor(90);
-  TEST_ASSERT_EQUAL(60, far.r);
-  TEST_ASSERT_EQUAL(150, far.b);
-  // Monotonic-ish: red channel falls from 7.5 to 10, blue rises from 10 to 22.
-  TEST_ASSERT_TRUE(urgencyColor(9).r < urgencyColor(8).r);
-  TEST_ASSERT_TRUE(urgencyColor(18).b > urgencyColor(12).b);
-  // Readable text.
-  TEST_ASSERT_EQUAL(0, textColorFor(urgencyColor(7.5f)).r);      // yellow -> black text
-  TEST_ASSERT_EQUAL(255, textColorFor(urgencyColor(40)).r);      // indigo -> white text
-  TEST_ASSERT_EQUAL_STRING("Perfect - leave now", urgencyMessage(10));
-  TEST_ASSERT_EQUAL_STRING("Run for it!", urgencyMessage(3));
-  TEST_ASSERT_EQUAL_STRING("Relax", urgencyMessage(30));
-  TEST_ASSERT_EQUAL_STRING("Leave now", urgencyShortMessage(10));
+  Bands b;  // red <= 10, green 11..15, blue 16+
+  Rgb red = urgencyColor(10, b), red3 = urgencyColor(3, b);
+  TEST_ASSERT_EQUAL(210, red.r);
+  TEST_ASSERT_EQUAL(red.g, red3.g);
+  Rgb g11 = urgencyColor(11, b), g15 = urgencyColor(15, b);
+  TEST_ASSERT_EQUAL(190, g11.g);
+  TEST_ASSERT_EQUAL(g11.r, g15.r);
+  Rgb b16 = urgencyColor(16, b), b60 = urgencyColor(60, b);
+  TEST_ASSERT_EQUAL(235, b16.b);
+  TEST_ASSERT_EQUAL(150, b60.b);  // deeper blue far out
+  TEST_ASSERT_TRUE(urgencyColor(30, b).b < b16.b);
+  Bands walk6;
+  walk6.red = 6;
+  walk6.green = 9;
+  TEST_ASSERT_EQUAL(190, urgencyColor(7, walk6).g);
+  TEST_ASSERT_EQUAL(255, textColorFor(red).r);   // white on red
+  TEST_ASSERT_EQUAL(255, textColorFor(g11).r);   // white on green
+  TEST_ASSERT_EQUAL(255, textColorFor(b16).r);   // white on blue
+  TEST_ASSERT_EQUAL_STRING("Run!", urgencyShortMessage(10, b));
+  TEST_ASSERT_EQUAL_STRING("Leave now", urgencyShortMessage(11, b));
+  TEST_ASSERT_EQUAL_STRING("Leave now", urgencyShortMessage(15, b));
+  TEST_ASSERT_EQUAL_STRING("Get ready", urgencyShortMessage(18, b));
+  TEST_ASSERT_EQUAL_STRING("Relax", urgencyShortMessage(30, b));
+  TEST_ASSERT_EQUAL_STRING("Run for it!", urgencyMessage(4, b));
   TEST_ASSERT_EQUAL_HEX16(0x07E0, toRgb565({0, 255, 0}));
 }
 
@@ -331,6 +405,7 @@ int main() {
   tzset();
   UNITY_BEGIN();
   RUN_TEST(test_synthetic_feed);
+  RUN_TEST(test_delay_track_status);
   RUN_TEST(test_truncated_feed);
   RUN_TEST(test_capacity_keeps_earliest);
   RUN_TEST(test_real_feed);
@@ -338,6 +413,7 @@ int main() {
   RUN_TEST(test_schedule_after_midnight);
   RUN_TEST(test_schedule_late_evening_rolls_to_tomorrow);
   RUN_TEST(test_schedule_past_end_uses_weekday);
+  RUN_TEST(test_real_feed_delay);
   RUN_TEST(test_real_feed_all_stations);
   RUN_TEST(test_schedule_other_station);
   RUN_TEST(test_settings_form);
