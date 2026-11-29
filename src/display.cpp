@@ -302,6 +302,40 @@ void drawRimFrame(Marquee& m, int offset) {
   m.lastOffset = offset;
 }
 
+// Draw `text` in `font` shrunk to at most maxW wide, centered at (x, y),
+// smoothed: drawn full size off-screen, then each screen pixel blends by how
+// much of its 4x4 samples hit ink. For text that is too wide at full size.
+void drawScaled(const char* text, int font, int x, int y, int maxW, uint16_t fg) {
+  TFT_eSPI& d = g();
+  int tw = d.textWidth(text, font), th = d.fontHeight(font);
+  float k = tw > maxW ? (float)maxW / tw : 1.0f;
+  TFT_eSprite src(&tft);
+  src.setColorDepth(8);
+  if (!haveCanvas || !src.createSprite(tw, th)) {  // no memory: the 7-segment font fits as is
+    d.drawString(text, x, y, 7);
+    return;
+  }
+  src.fillSprite(TFT_BLACK);
+  src.setTextColor(TFT_WHITE);
+  src.setTextDatum(TL_DATUM);
+  src.drawString(text, 0, 0, font);
+  const uint8_t* px = (const uint8_t*)src.getPointer();
+  int dw = (int)ceilf(tw * k), dh = (int)ceilf(th * k), left = x - dw / 2, top = y - dh / 2;
+  for (int dy = 0; dy < dh; dy++)
+    for (int dx = 0; dx < dw; dx++) {
+      int hits = 0;
+      for (int sy = 0; sy < 4; sy++)
+        for (int sx = 0; sx < 4; sx++) {
+          int u = (int)((dx + (sx + 0.5f) / 4) / k), v = (int)((dy + (sy + 0.5f) / 4) / k);
+          if (u < tw && v < th && px[v * tw + u]) hits++;
+        }
+      if (!hits) continue;
+      int X = left + dx, Y = top + dy;
+      canvas.drawPixel(X, Y, hits == 16 ? fg : canvas.alphaBlend(hits * 255 / 16, fg, canvas.readPixel(X, Y)));
+    }
+  src.deleteSprite();
+}
+
 // Write `text` along the top (arc from..to, clockwise) or bottom (from..to,
 // counterclockwise) edge, scrolling if it doesn't fit.
 // Without the off-screen canvas, falls back to a straight line near that edge.
@@ -333,6 +367,7 @@ void drawRim(int8_t rim, const char* text, uint16_t fg, uint16_t bg, float from,
 #else
 void drawRimFrame(Marquee&, int) {}
 int rimTextWidth(const char* s) { return g().textWidth(s, 2); }
+void drawScaled(const char* text, int, int x, int y, int, uint16_t) { g().drawString(text, x, y, 7); }
 void drawRim(int8_t, const char*, uint16_t, uint16_t, float, float) {}
 #endif
 
@@ -487,7 +522,8 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   else snprintf(buf, sizeof buf, "%d:%02d", whole / 60, whole % 60);
   d.setTextColor(fg, bg);
   d.setTextDatum(MC_DATUM);
-  d.drawString(buf, cx, 60, whole < 100 ? 8 : 7);
+  if (whole < 100) d.drawString(buf, cx, 60, 8);
+  else drawScaled(buf, 8, cx, 62, 128, fg);  // "2:15" is too wide for font 8: shrink it, same look
   drawFit(urgencyShortMessage(whole, v.settings->timing), cx, 110, 4, widthFor(110, 20));
 
   // Bottom: this train; when it's red ("only if you run") and another is

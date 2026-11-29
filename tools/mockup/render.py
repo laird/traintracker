@@ -136,6 +136,29 @@ def stamp_rotated(img, glyph, x, y, rad, fg):
                 px[x + dx, y + dy] = tuple(int(f * a + o * (1 - a) + .5) for f, o in zip(fg, old))
 
 
+def draw_scaled(img, text, font, x, y, max_w, fg):
+    """drawScaled() in src/display.cpp: full size off-screen, shrunk with 4x4 sampling."""
+    tw, th = FONTS.width(text, font), FONTS.fonts[font]["height"]
+    k = min(1, max_w / tw)
+    src = Image.new("RGB", (tw, th))
+    FONTS.draw(src, text, 0, 0, font, (255, 255, 255), "TL")
+    sp, px = src.convert("L").load(), img.load()
+    dw, dh = math.ceil(tw * k), math.ceil(th * k)
+    left, top = x - dw // 2, y - dh // 2
+    for dy in range(dh):
+        for dx in range(dw):
+            hits = 0
+            for sy in range(4):
+                for sx in range(4):
+                    u, v = int((dx + (sx + .5) / 4) / k), int((dy + (sy + .5) / 4) / k)
+                    if u < tw and v < th and sp[u, v] > 127:
+                        hits += 1
+            if hits:
+                a = hits / 16
+                old = px[left + dx, top + dy]
+                px[left + dx, top + dy] = tuple(int(f * a + o * (1 - a) + .5) for f, o in zip(fg, old))
+
+
 def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wifi=True, zone="EST", nxt=None,
           trackword="Trk", route="", scroll=0, stop="Irvington", arr="", nxt_arr=""):
     bg = rgb565(urgency(minutes))
@@ -158,7 +181,10 @@ def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wif
     draw_rim(img, top, True, band_fg, 270 - half, 270 + half, mark=2 if not wifi else 0 if live else 1)
     whole = int(minutes)
     num = str(whole) if whole < 100 else f"{whole // 60}:{whole % 60:02d}"
-    FONTS.draw(img, num, 80, 60, 8 if whole < 100 else 7, fg, "MC")
+    if whole < 100:
+        FONTS.draw(img, num, 80, 60, 8, fg, "MC")
+    else:
+        draw_scaled(img, num, 8, 80, 62, 128, fg)
     inset = 80 - RIM_INNER
     r = 80 - inset
     hw = lambda y: 0 if abs(y - 80) >= r else int(math.sqrt(r * r - (y - 80) ** 2))  # noqa: E731

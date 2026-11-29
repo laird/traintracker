@@ -56,7 +56,7 @@ The time and the train are written around the edge of the screen:
   * Then the time with its zone: `9:14 EST`, `9:14 EDT`, `16:01 GMT`, `16:01 BST`.
   * After the time: the **track or platform** once announced (`Trk 2`,
     `Plat 6`), or **`+5 late`**, or **`BUS`** when a bus replaces the train.
-* **Middle:** whole minutes until it leaves (`h:mm` when 100+ minutes away),
+* **Middle:** whole minutes until it leaves (`h:mm`, slightly smaller, when 100+ minutes away),
   and what to do.
 * **Bottom edge:** the trip, e.g. **`16:02 Stoke Newington to Liverpool Street 16:27`**:
   * when it leaves;
