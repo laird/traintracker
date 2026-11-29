@@ -168,7 +168,7 @@ fetch('/api/config').then(r=>r.json()).then(d=>{D=d;const c=d.cfg;
  $('tl').value=c.tooLate;$('lf').value=c.leaveFrom;$('lt').value=c.leaveTo;$('gr').value=c.getReady;$('lr').value=c.lateRing;legend();nets(d.networks,c.ssid);fw(d.fw);
  if(!d.networks.length)$('rescan').click()});  // first scan may still be running
 function fw(f){if(!f)return;$('fw').style.display='block';
- $('fwtext').textContent='Version '+f.version+'. '+(f.status?f.status[0].toUpperCase()+f.status.slice(1)+'. ':'')+
+ $('fwtext').textContent='Version '+f.version+'. '+(f.status?'Status: '+f.status+'. ':'')+
   'Updates install automatically at night; if one ever fails, the tracker goes back to the version it had.';
  $('fwgo').style.display=f.available?'inline':'none';$('fwgo').textContent='Update to '+f.available+' now'}
 $('fwgo').onclick=()=>{$('fwgo').textContent='Updating: the screen shows progress, then restarts...';

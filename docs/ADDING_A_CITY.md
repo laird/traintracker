@@ -10,7 +10,7 @@ providers and use whatever each provider offers. Adding a system is usually
 | Kind | Use it when | Examples |
 |---|---|---|
 | **Search** | The system has an online API to find stops and get departures. Use this for big networks, buses, or anything with thousands of stops. | `tfl.cpp` (London), `mbta_local.cpp` (Boston bus and subway) |
-| **Timetable** | A rail system small enough to store: stations, lines and schedule are built into flash, and live data is optional on top. | `rail.cpp` (Metro-North, LIRR, NJ Transit, MBTA Commuter Rail) |
+| **Timetable** | A rail system small enough to store: stations, lines and schedule are downloaded into flash (and can be compiled in for tests), and live data is optional on top. | `rail.cpp` (Metro-North, LIRR, NJ Transit, MBTA Commuter Rail) |
 
 Search providers are the easier start: no data to generate, just an API.
 
