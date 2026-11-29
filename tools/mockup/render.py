@@ -233,6 +233,31 @@ def info(lines):
     return img
 
 
+def alert(late=0, sched="", now="", bus=False, dep="", dest=""):
+    """drawAlert() in src/display.cpp: alternates with the board while a train is late."""
+    img = Image.new("RGB", (W, H), rgb565(YELLOW))
+    d = ImageDraw.Draw(img)
+    y0 = (H - 135) // 2
+    d.polygon([(80, y0 + 6), (56, y0 + 47), (104, y0 + 47)], fill=(0, 0, 0))
+    FONTS.draw(img, "!", 80, y0 + 34, 4, rgb565(YELLOW), "MC")
+    if bus:
+        big, word, detail = "Bus", "replaces train", f"the {dep} to {dest}"
+    else:
+        big, word, detail = f"{late} min", "delay", f"{sched} now {now}"
+    draw_fit(img, big, 80, y0 + 66, 4, width_for(y0 + 66, 22), (0, 0, 0))
+    draw_fit(img, word, 80, y0 + 92, 4, width_for(y0 + 92, 22), (0, 0, 0))
+    draw_fit(img, detail, 80, y0 + 118, 2, width_for(y0 + 118, 14), (0, 0, 0))
+    return img
+
+
+def alert_gif(out_path, scale=2):
+    """A late train: the board for 4 s, the alert for 2.5 s, repeating."""
+    frames = [round_mask(board(12, "9:15", "9:27", "Grand Central", late=5, arr="10:06"), scale, (32, 33, 37)),
+              round_mask(alert(late=5, sched="9:22", now="9:27"), scale, (32, 33, 37))]
+    frames[0].save(out_path, save_all=True, append_images=frames[1:], duration=[4000, 2500], loop=0)
+    print("wrote", out_path)
+
+
 def scrolling_gif(out_path, scale=2):
     """A trip too long for the bottom arc scrolling along it, as the firmware does it."""
     args = dict(zone="EST", stop="Princeton Junction", arr="8:14")
@@ -315,6 +340,13 @@ def main(out_dir, logo_png=None):
         (qr_screen("http://192.168.1.42/", "SETUP"), "No stop yet: pick it\non the settings page"),
     ], out_dir / "round-london-bus.png", cols=5)
     scrolling_gif(out_dir / "round-scrolling.gif")
+    alert_gif(out_dir / "round-delay.gif")
+    sheet([
+        (board(12, "9:15", "9:27", "Grand Central", late=5, arr="10:06"), "Late train: the board\n(4 seconds)..."),
+        (alert(late=5, sched="9:22", now="9:27"), "...alternates with\nthe alert (2.5 seconds)"),
+        (board(9, "9:13", "9:22", "Grand Central", bus=True), "Bus instead\nof the train..."),
+        (alert(bus=True, dep="9:22", dest="GCT"), "...and its alert"),
+    ], out_dir / "round-delays.png")
     sheet([
         (board(12, "7:41", "7:53", "Penn Station", zone="EDT", stop="Woodmere", arr="8:31"), "LIRR, Woodmere\n(summer: EDT)"),
         (board(18, "8:02", "8:20", "South Station", stop="Needham Center", arr="8:57"), "MBTA, Needham Center"),

@@ -19,6 +19,7 @@ struct BoardView {
   const char* trackWord = "Trk";  // "Trk 4", "Plat 6"
   const char* emptyDetail = "None in the timetable";  // shown when there's no train
   const NetData* net = nullptr;  // railroads: for full destination names
+  bool alert = false;  // show the delay alert instead of the board (see boardHasAlert)
 };
 
 void displayBegin();
@@ -32,7 +33,11 @@ void displayLogo(const char* caption);
 void displayMessage(const char* title, const char* detail);
 // Up to 5 short lines of information (station, IP address, ...).
 void displayInfo(const char* const* lines, int n);
-// The main screen: countdown in the urgency color.
+// Is the first train late enough (or replaced by a bus) to show the alert?
+bool boardHasAlert(const BoardView& v);
+// How long each screen shows while they alternate.
+const uint32_t kBoardShowMs = 4000, kAlertShowMs = 2500;
+// The main screen: countdown in the urgency color, or (v.alert) the delay alert.
 void displayBoard(const BoardView& v);
 // A QR code with a caption. On wide screens `lines` are shown beside it.
 void displayQr(const char* qrText, const char* caption, const char* const* lines, int n);

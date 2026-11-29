@@ -211,7 +211,9 @@ void drawRunningScreen() {
     key = hashMix(key, (uint32_t)(trains[i].delaySec / 60));
     key = hashMix(key, ((uint32_t)trains[i].track[0] << 8) | trains[i].track[1] | (trains[i].bus() << 16));
   }
-  key = hashMix(key, v.live | (v.pastEnd << 1) | (wifiOk << 2));
+  // A late train (or a bus instead): alternate the board with an alert saying so.
+  v.alert = boardHasAlert(v) && millis() % (kBoardShowMs + kAlertShowMs) >= kBoardShowMs;
+  key = hashMix(key, v.live | (v.pastEnd << 1) | (wifiOk << 2) | (v.alert << 3));
   if (key != gScreenKey) {
     displayBoard(v);
     gScreenKey = key;

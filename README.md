@@ -88,6 +88,15 @@ Live data gives each train's expected time and its status at your station.
 * **Replacement buses:** the rim turns yellow and the top edge says `BUS`.
 * **Departed or cancelled:** the train is dropped and the next one shown.
 
+While a train is late or replaced by a bus, the screen **alternates**: the
+board for 4 seconds, then an alert for 2.5 seconds. The alert shows a
+warning sign and what's wrong, black on yellow: `5 min delay` with the
+scheduled and expected times (`9:22 now 9:27`), or `Bus replaces train`.
+
+![A late train alternating with its alert](docs/round-delay.gif)
+
+![Delay and bus alerts](docs/round-delays.png)
+
 Delays are checked for **your stop and your line**:
 * MBTA and TfL are asked about exactly your stop and route.
 * The MTA (Metro-North, LIRR) and NJ Transit publish one feed per railroad.

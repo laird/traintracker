@@ -609,7 +609,42 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   d.drawString(buf, W - 6, fy, 2);
 }
 
+
+// The alert that alternates with the board while the train is late or a bus
+// replaces it: a warning sign and what's wrong, black on yellow, e.g.
+//   /!\   5 min   delay   9:22 now 9:27
+void drawAlert(const BoardView& v) {
+  TFT_eSPI& d = g();
+  const Departure& t = v.trains[0];
+  const int W = d.width(), H = d.height(), cx = W / 2, y0 = (H - 135) / 2;
+  d.fillScreen(kYellow);
+  // Warning sign: black triangle, yellow "!".
+  d.fillTriangle(cx, y0 + 6, cx - 24, y0 + 47, cx + 24, y0 + 47, TFT_BLACK);
+  d.setTextColor(kYellow, TFT_BLACK);
+  d.setTextDatum(MC_DATUM);
+  d.drawString("!", cx, y0 + 34, 4);
+
+  char big[16], word[24], detail[48], sched[16], now[16];
+  fmtClock((time_t)t.dep, now, sizeof now, false);
+  if (t.bus()) {
+    snprintf(big, sizeof big, "Bus");
+    snprintf(word, sizeof word, "replaces train");
+    snprintf(detail, sizeof detail, "the %s to %s", now, destName(t));
+  } else {
+    fmtClock((time_t)(t.dep - t.delaySec), sched, sizeof sched, false);
+    snprintf(big, sizeof big, "%d min", t.lateMinutes());
+    snprintf(word, sizeof word, "delay");
+    snprintf(detail, sizeof detail, "%s now %s", sched, now);
+  }
+  d.setTextColor(TFT_BLACK, kYellow);
+  drawFit(big, cx, y0 + 66, 4, widthFor(y0 + 66, 22));
+  drawFit(word, cx, y0 + 92, 4, widthFor(y0 + 92, 22));
+  drawFit(detail, cx, y0 + 118, 2, widthFor(y0 + 118, 14));
+}
+
 }  // namespace
+
+bool boardHasAlert(const BoardView& v) { return v.count > 0 && disrupted(v.trains[0], v.settings->timing); }
 
 void displaySetClock24(bool on) { gClock24 = on; }
 
@@ -712,7 +747,8 @@ void displayBoard(const BoardView& v) {
   int whole = (int)((v.trains[0].dep - v.now) / 60);
   Rgb bg = urgencyColor(whole, v.settings->timing);
   uint16_t bg565 = toRgb565(bg), fg565 = toRgb565(textColorFor(bg));
-  if (kRound) drawRoundBoard(v, bg565, fg565, whole);
+  if (v.alert && boardHasAlert(v)) drawAlert(v);
+  else if (kRound) drawRoundBoard(v, bg565, fg565, whole);
   else drawRectBoard(v, bg565, fg565, whole);
   present();
   setLed(bg);
