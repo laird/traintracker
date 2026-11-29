@@ -48,14 +48,12 @@ Contents:
 
 The time and the train are written around the edge of the screen:
 
-* **Top edge:** a mark for where the data comes from, the time with its zone,
-  and the track or what's wrong.
-  * **●** live data
-  * **○** timetable only (live data unavailable)
-  * **×** no Wi-Fi
-  * Then the time with its zone: `9:14 EST`, `9:14 EDT`, `16:01 GMT`, `16:01 BST`.
-  * After the time: the **track or platform** once announced (`Trk 2`,
-    `Plat 6`), or **`+5 late`**, or **`BUS`** when a bus replaces the train.
+* **Top edge:** a dot in the **line's color** (Hudson green, Victoria light
+  blue, London bus red...), the time with its zone (`9:14 EST`, `16:01 GMT`),
+  then what's worth knowing:
+  * the **track or platform** once announced (`Trk 2`, `Plat 6`);
+  * **`+5 late`**, or **`BUS`** when a bus replaces the train;
+  * **`timetable`** when live data is unavailable, or **`no Wi-Fi`**.
 * **Middle:** whole minutes until it leaves (`h:mm`, slightly smaller, when 100+ minutes away),
   and what to do.
 * **Bottom edge:** the trip, e.g. **`16:02 Stoke Newington to Liverpool Street 16:27`**:
@@ -102,6 +100,25 @@ Delays are checked for **your stop and your line**:
 * The MTA (Metro-North, LIRR) and NJ Transit publish one feed per railroad.
   The tracker reads it as it streams in and keeps only trains calling at
   your station in your direction.
+
+### Each city's look
+
+The round screen is set in a free look-alike of each city's transit
+typeface:
+* **New York and Boston:** TeX Gyre Heros. The MTA and MBTA use Helvetica.
+* **London:** Railway, Greg Fleming's revival of Edward Johnston's 1916
+  Underground face. TfL uses New Johnston.
+
+The originals are licensed fonts, and the systems' logos are trademarks, so
+neither is used. Lines are identified by their colors:
+* **Railroads:** the colors they publish in their GTFS data.
+* **London and Boston buses and subway:** the colors in each city's module.
+
+Fonts are downloaded with the city's timetables, about 115 KB. Until they
+arrive, and on the rectangular boards, the built-in fonts are used.
+`fonts/README.md` has the licences.
+
+![Built-in font vs. city fonts](docs/round-city-fonts.png)
 
 ### Every minute value is yours
 
@@ -363,17 +380,20 @@ error cases never mark an image bootable. Device side:
 ```
 lib/traincore/        everything testable on a PC
   provider.h          the interface each transit system implements
-  providers/          registry.cpp (cities, time zones), rail.cpp, tfl.cpp, mbta_local.cpp
+  providers/          the city modules: registry.cpp (cities, time zones, font packs),
+                      rail.cpp, tfl.cpp, mbta_local.cpp (each with its line colors)
   gtfs_rt.cpp         streaming GTFS-realtime decoder (no protobuf library)
   mbta_v3.cpp njt.cpp JSON / login handling for those APIs
   network.cpp         timetables: stations, lines, directions, departures
   netblob.cpp         the downloadable .ttd timetable format
-  timetable_sync.cpp  download + store timetables, renew on expiry
+  timetable_sync.cpp  download + store timetables and font packs, renew on expiry
+  fontpack.cpp        city font packs: validation and lookup
   ota.cpp sha256.cpp  firmware update download and verification
   urgency.cpp         colors and messages from the minute settings
   settings.cpp        settings and the setup form's fields
 src/                  the device: display, Wi-Fi, setup portal, flash, OTA
-tools/                timetable generator, CA bundle, release manifest, mockups, livecheck
+tools/                timetable and font generators, CA bundle, release manifest, mockups, livecheck
+fonts/                the free look-alike typefaces, with their licences
 ```
 
 * **Live data**, every 30 s, over HTTPS:
@@ -505,8 +525,9 @@ Two GitHub workflows do all of it:
 
 * **`.github/workflows/timetables.yml`** runs every Monday (or from
   Actions → timetables → Run workflow). It rebuilds every railroad's
-  timetable from the published GTFS, checks it with the tests, and
-  uploads `*.ttd` and `index.json` to the `timetables` release. That
+  timetable from the published GTFS and each city's font pack
+  (`tools/gen_fonts.py`). It checks them with the tests, then uploads
+  `*.ttd` and `index.json` to the `timetables` release. That
   release is never marked latest, so it doesn't interfere with firmware
   updates.
 
@@ -518,6 +539,7 @@ To regenerate timetables locally:
 ```sh
 python3 tools/gen_schedule.py        # all railroads
 python3 tools/gen_schedule.py mbta   # just one
+python3 tools/gen_fonts.py           # the cities' font packs (needs Pillow)
 ```
 
 This writes `build/timetables/*.ttd` plus `index.json`, which trackers
@@ -531,6 +553,8 @@ and the setup page are generic. Adding a system is usually one new file
 plus two lines in `registry.cpp`, and a test suite:
 * **Search providers** use an online API: no data to prepare.
 * **Timetable providers** add a railroad to `tools/gen_schedule.py`.
+* **Look:** the city's line colors go in its provider. Its typeface goes in
+  `fonts/` and `tools/gen_fonts.py`.
 
 The step-by-step guide is [docs/ADDING_A_CITY.md](docs/ADDING_A_CITY.md).
 `tools/livecheck` tries a provider against the real API from your
@@ -554,7 +578,7 @@ responses (`test/data/`) through a mock fetcher, including failures:
 | `test_provider_mbta` | V3 predictions, API key header, API error documents, search and directions |
 | `test_provider_mbtabus` | Route search, unknown route, offline, bus and subway predictions, key, errors |
 | `test_provider_tfl` | Search, station platforms, bus stop pairs, single stops and hubs, arrivals, app key, errors |
-| `test_timetable_sync` | Download, store, survive power-off, skip when current, renew near expiry, truncated download, offline, no room, damaged flash repaired |
+| `test_timetable_sync` | Download, store, survive power-off, skip when current, renew near expiry, truncated download, offline, no room, damaged flash repaired; city font packs fetched, kept and validated |
 | `test_ota` | SHA-256 test vectors, version ordering, manifest checks, installs that must never commit a bad image |
 | `test_core` | GTFS-realtime decoding, timetables across midnight and past their end, downloaded vs compiled tables, settings forms, colors and timing |
 

@@ -24,6 +24,9 @@ struct Departure {
   char trip[40] = {0};  // trip id (live only)
   char dest[20] = {0};  // where it's going, for display ("GCT", "Babylon")
   char routeLabel[8] = {0};  // bus route number etc. ("73", "SL1"); "" for trains
+  uint32_t color = 0;        // line color, kHasColor | 0xRRGGBB, set by the city's provider (0 = unknown;
+                             // railroads' come from their timetable's line, GTFS route_color)
+  static const uint32_t kHasColor = 0x1000000;
   // Live only, at the origin station:
   int32_t delaySec = 0;   // > 0 = running late
   char track[4] = {0};    // platform track, if announced

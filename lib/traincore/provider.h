@@ -25,6 +25,7 @@ struct City {
   const char* name;  // "New York"
   const char* tz;    // POSIX TZ, e.g. "EST5EDT,M3.2.0,M11.1.0"
   bool clock24;      // show 16:05 rather than 4:05
+  const char* fontKey;  // font pack drawn with (tools/gen_fonts.py), e.g. "fnt-us"; nullptr = built-in fonts
 };
 
 // One HTTP request, built by a provider and run by a Fetcher.

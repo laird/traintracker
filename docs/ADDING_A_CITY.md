@@ -39,7 +39,8 @@ class MyCity : public Provider {
               const char** error) override;
 
   // Live departures for q.stop (and q.route / q.dir filters): fill Departure
-  // dep (unix time), dest, and optionally track, routeLabel, delaySec, status.
+  // dep (unix time), dest, and optionally track, routeLabel, delaySec, status,
+  // and color (Departure::kHasColor | 0xRRGGBB, the line's color).
   LiveResult live(const Query& q, const CredValues& creds, Fetcher& f, int64_t notBefore, Departure* out,
                   int* n, int cap) override;
 };
@@ -65,6 +66,10 @@ Some rules to follow:
   live data works with the values given.
 * **Platform wording:** override `trackWord()` if platforms are called
   something other than "Trk", for example `"Plat"` or `"Quai"`.
+* **Line colors:** keep the city's table of line colors in your provider,
+  as `tfl.cpp` and `mbta_local.cpp` do. Set `Departure::color` from it: the
+  round screen shows a dot in that color. Railroads get theirs from GTFS
+  `route_color` automatically. Use colors only, never the system's logo.
 
 ## 3. Register it
 
@@ -75,7 +80,7 @@ In `providers/registry.cpp`, make two changes:
 ```cpp
 const City kCities[] = {
     ...
-    {"par", "Paris", "CET-1CEST,M3.5.0,M10.5.0/3", true},  // POSIX time zone, 24-hour clock
+    {"par", "Paris", "CET-1CEST,M3.5.0,M10.5.0/3", true, "fnt-fr"},  // time zone, 24-hour clock, font pack
 };
 ...
       &tflProvider(), &myCityProvider(),
@@ -83,6 +88,14 @@ const City kCities[] = {
 
 Update `kNumProviders` as well. That's all: the setup page shows the new
 city, and the clock uses its time zone.
+
+**The city's typeface:** the last field names its font pack. To give the
+city a look-alike of its transit system's typeface:
+1. Put a font that may be redistributed in `fonts/`, with its licence.
+2. Add a pack to `PACKS` in `tools/gen_fonts.py`.
+
+`fonts/README.md` has the details. A city can also share a pack, as New
+York and Boston do (`fnt-us`), or use `nullptr` for the built-in fonts.
 
 ## 4. Try it against the real API
 

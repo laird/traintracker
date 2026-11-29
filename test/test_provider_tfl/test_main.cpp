@@ -71,6 +71,7 @@ void test_provider_tfl_live() {
   TEST_ASSERT_EQUAL(8, n);  // 16 arrivals, capped
   TEST_ASSERT_EQUAL_STRING("", out[0].track);  // bus stop letters aren't tracks
   TEST_ASSERT_EQUAL_STRING("73", out[0].routeLabel);
+  TEST_ASSERT_EQUAL_HEX32(Departure::kHasColor | 0xDC241F, out[0].color);  // London bus red
   printf("Bus stop OP: %s to %s first\n", out[0].trip, out[0].dest);
 }
 
@@ -146,6 +147,7 @@ void test_tfl_live_all_platforms() {
     TEST_ASSERT_NULL(strstr(out[i].dest, "Underground Station"));  // shortened
     TEST_ASSERT_TRUE(out[i].track[0] != 0);
     TEST_ASSERT_EQUAL_STRING("", out[i].routeLabel);  // trains: no route label
+    TEST_ASSERT_TRUE(out[i].color & Departure::kHasColor);  // every Tube line has its color
   }
 }
 

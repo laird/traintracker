@@ -142,6 +142,7 @@ class Tfl : public Provider {
       if (!*dest) dest = arr["towards"] | "";
       shortName(dest, d.dest, sizeof d.dest);
       if (!strcmp(arr["modeName"] | "", "bus")) copyField(d.routeLabel, sizeof d.routeLabel, arr["lineName"] | "");
+      d.color = lineColor(arr["lineId"] | "", arr["modeName"] | "");
       // "Northbound - Platform 6" -> track "6" (bus stops use letters instead: not shown)
       const char* p = strstr(platform, "Platform ");
       if (p) copyField(d.track, sizeof d.track, p + 9);
@@ -153,6 +154,29 @@ class Tfl : public Provider {
   }
 
  private:
+  // TfL's published line colors, shown as a dot before the trip (never the
+  // roundel): Departure::kHasColor | 0xRRGGBB, 0 if unknown.
+  static uint32_t lineColor(const char* lineId, const char* mode) {
+    static const struct {
+      const char* id;
+      uint32_t rgb;
+    } kLines[] = {
+        {"bakerloo", 0xB36305},     {"central", 0xE32017},          {"circle", 0xFFD300},
+        {"district", 0x00782A},     {"hammersmith-city", 0xF3A9BB}, {"jubilee", 0xA0A5A9},
+        {"metropolitan", 0x9B0056}, {"northern", 0x000000},         {"piccadilly", 0x003688},
+        {"victoria", 0x0098D4},     {"waterloo-city", 0x95CDBA},    {"elizabeth", 0x6950A1},
+        {"dlr", 0x00A4A7},          {"tram", 0x84B817},             {"london-overground", 0xEE7C0E},
+        // Overground lines, named in 2024.
+        {"liberty", 0x61686B},      {"lioness", 0xFFA600},          {"mildmay", 0x006FE6},
+        {"suffragette", 0x18A95D},  {"weaver", 0x9B0058},           {"windrush", 0xDC241F},
+    };
+    for (const auto& l : kLines)
+      if (!strcmp(l.id, lineId)) return Departure::kHasColor | l.rgb;
+    if (!strcmp(mode, "bus")) return Departure::kHasColor | 0xDC241F;  // London bus red
+    if (!strcmp(mode, "overground")) return Departure::kHasColor | 0xEE7C0E;
+    return 0;
+  }
+
   static const char* keyParam(const CredValues& c, char sep) {
     static char buf[120];
     if (!c[0][0]) return "";

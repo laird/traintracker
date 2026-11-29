@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "fontpack.h"
 #include "network.h"
 #include "providers/json_source.h"
 
@@ -41,7 +42,9 @@ bool TimetableSync::renewalDue(const char* cityKey, uint32_t today, int renewDay
     uint32_t until = timetableValidUntil(p.timetable());
     if (!until || daysBetween(today, until) < renewDays) return true;
   }
-  return false;
+  // The city's font pack: fetched once (and again only when a newer one is published).
+  const City* c = cityByKey(cityKey);
+  return c && c->fontKey && !fontPackByKey(c->fontKey);
 }
 
 bool TimetableSync::readDirectory(Entry* entries, int* n) {
@@ -68,6 +71,7 @@ bool TimetableSync::readDirectory(Entry* entries, int* n) {
 
 void TimetableSync::unload() {
   clearDownloadedNets();
+  clearFontPacks();
   for (int i = 0; i < numLoaded_; i++) freeLoadedNet(&loaded_[i]);
   numLoaded_ = 0;
   area_.unmap();
@@ -83,10 +87,17 @@ int TimetableSync::load() {
   const uint8_t* base = area_.map(end);
   if (!base) return 0;
   for (int i = 0; i < numDir_; i++) {
+    const uint8_t* blob = base + dir_[i].offset;
+    if (fontPackVersion(blob, dir_[i].size)) {  // a city font pack
+      FontPack f;
+      dirOk_[i] = parseFontPack(blob, dir_[i].size, &f) && f.version == dir_[i].version;
+      if (dirOk_[i]) registerFontPack(dir_[i].key, f);
+      continue;
+    }
     const char* err = nullptr;
     LoadedNet& n = loaded_[numLoaded_];
-    dirOk_[i] = loadNetBlob(base + dir_[i].offset, dir_[i].size, &n, &err) &&
-                netBlobVersion(base + dir_[i].offset, dir_[i].size, nullptr, 0) == dir_[i].version;
+    dirOk_[i] = loadNetBlob(blob, dir_[i].size, &n, &err) &&
+                netBlobVersion(blob, dir_[i].size, nullptr, 0) == dir_[i].version;
     if (!dirOk_[i]) continue;  // damaged: ignored, and downloaded again by sync()
     numLoaded_++;
     useDownloadedNet(&n.data);  // used only if newer than what's compiled in
@@ -134,6 +145,19 @@ SyncResult TimetableSync::sync(const char* cityKey, Fetcher& f) {
     w.version = v;
     w.size = size;
     if (v > storedVersion(p.key())) needAny = true;
+  }
+  // ... and the city's font pack.
+  const City* city = cityByKey(cityKey);
+  if (city && city->fontKey && numWant < kMaxEntries) {
+    JsonObjectConst e = index[city->fontKey];
+    uint32_t v = e["version"] | 0u, size = e["size"] | 0u;
+    if (v && size) {
+      Want& w = want[numWant++];
+      snprintf(w.key, sizeof w.key, "%s", city->fontKey);
+      w.version = v;
+      w.size = size;
+      if (v > storedVersion(city->fontKey)) needAny = true;
+    }
   }
   if (!needAny) {
     res.ok = true;
@@ -202,8 +226,10 @@ SyncResult TimetableSync::sync(const char* cityKey, Fetcher& f) {
     put32(e + 16, written[i].version);
   }
   if (!area_.write(0, d, sizeof d)) res.error = "write failed";
-  int loaded = load();
-  if (loaded < numWritten && !res.error) res.error = "corrupt download";
+  load();
+  int good = 0;
+  for (int i = 0; i < numDir_; i++) good += dirOk_[i];
+  if (good < numWritten && !res.error) res.error = "corrupt download";
   res.ok = !res.error;
   return res;
 }

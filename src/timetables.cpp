@@ -59,6 +59,8 @@ int timetablesBegin() {
 }
 
 bool cityHasTimetables(const char* cityKey) {
+  const City* c = cityByKey(cityKey);
+  if (c && c->fontKey) return true;  // its font pack is downloaded the same way
   for (int i = 0; i < numProviders(); i++)
     if (!strcmp(providerAt(i).cityKey(), cityKey) && providerAt(i).needsTimetable()) return true;
   return false;

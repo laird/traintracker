@@ -130,6 +130,8 @@ class MbtaLocal : public Provider {
     }
     int status = f.fetch(req, [&](ByteSource& body, int) {
       MbtaResult m = parseMbtaPredictions(body, nullptr, -1, -1, notBefore, out, n, cap);
+      for (int i = 0; i < *n; i++)
+        if (!out[i].color) out[i].color = routeColor(out[i].routeLabel[0] ? out[i].routeLabel : q.route);
       res.ok = m.ok;
       res.error = m.error;
       res.seen = m.predictions;
@@ -140,6 +142,20 @@ class MbtaLocal : public Provider {
   }
 
  private:
+  // The MBTA's line colors, shown as a dot before the trip: Departure::kHasColor | 0xRRGGBB.
+  static uint32_t routeColor(const char* id) {
+    if (!id || !*id) return 0;
+    uint32_t rgb = 0xFFC72C;  // buses: yellow
+    if (!strcmp(id, "Red") || !strcmp(id, "Mattapan")) rgb = 0xDA291C;
+    else if (!strcmp(id, "Orange")) rgb = 0xED8B00;
+    else if (!strcmp(id, "Blue")) rgb = 0x003DA5;
+    else if (!strncmp(id, "Green", 5)) rgb = 0x00843D;
+    else if (!strncmp(id, "CR-", 3)) rgb = 0x80276C;
+    else if (!strncmp(id, "Boat-", 5)) rgb = 0x008EAA;
+    else if (!strncmp(id, "SL", 2)) rgb = 0x7C878E;  // Silver Line
+    return Departure::kHasColor | rgb;
+  }
+
   static HttpRequest request(const CredValues& c) {
     HttpRequest req;
     if (c[0][0]) {

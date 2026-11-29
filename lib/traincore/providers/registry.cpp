@@ -9,9 +9,10 @@
 
 namespace {
 const City kCities[] = {
-    {"nyc", "New York", "EST5EDT,M3.2.0,M11.1.0", false},
-    {"bos", "Boston", "EST5EDT,M3.2.0,M11.1.0", false},
-    {"lon", "London", "GMT0BST,M3.5.0/1,M10.5.0", true},
+    // Fonts: free look-alikes of the systems' own (Helvetica, Johnston); see fonts/README.md.
+    {"nyc", "New York", "EST5EDT,M3.2.0,M11.1.0", false, "fnt-us"},
+    {"bos", "Boston", "EST5EDT,M3.2.0,M11.1.0", false, "fnt-us"},
+    {"lon", "London", "GMT0BST,M3.5.0/1,M10.5.0", true, "fnt-uk"},
 };
 const int kNumCities = sizeof kCities / sizeof kCities[0];
 

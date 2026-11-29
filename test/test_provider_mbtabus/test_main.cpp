@@ -32,6 +32,7 @@ void test_provider_mbta_bus_search_and_live() {
   TEST_ASSERT_EQUAL(7, m);
   TEST_ASSERT_EQUAL_STRING("Harvard", out[0].dest);
   TEST_ASSERT_EQUAL_STRING("1", out[0].routeLabel);
+  TEST_ASSERT_EQUAL_HEX32(Departure::kHasColor | 0xFFC72C, out[0].color);  // MBTA bus yellow
   TEST_ASSERT_NOT_NULL(strstr(f.urls.back().c_str(), "filter%5Bdirection_id%5D=0"));
 }
 
@@ -93,6 +94,7 @@ void test_mbtabus_subway_predictions() {
   TEST_ASSERT_TRUE(r.ok);
   TEST_ASSERT_GREATER_THAN(5, n);  // one arrival-only prediction skipped
   TEST_ASSERT_EQUAL_STRING("Red", out[0].routeLabel);
+  TEST_ASSERT_EQUAL_HEX32(Departure::kHasColor | 0xDA291C, out[0].color);
   TEST_ASSERT_EQUAL_STRING("Ashmont", out[0].dest);
 }
 

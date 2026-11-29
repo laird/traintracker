@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "fontpack.h"
 #include "network.h"
 
 namespace {
@@ -212,19 +213,39 @@ const int kRimInner = 63, kRimOuter = 81;   // the band they occupy
 // line gets the rest of the circle (down one side, along the bottom and up the
 // other), so long station names fit. Short text stays centered at 6 o'clock.
 const float kRimGap = 7;  // degrees left empty between the two lines
-const char kMark = '\x01';  // stands for the live / timetable / offline mark
-int gRimMark = 0;           // 0 = live (dot), 1 = timetable (ring), 2 = offline (cross)
+
+const char kBadge = '\x02';  // stands for the line-color dot
+uint32_t gBadgeColor = 0;   // Departure::kHasColor | 0xRRGGBB for the dot; 0 = none
+const FontPack* gPack = nullptr;  // the city's fonts, or null: built-in fonts
 
 #ifdef BOARD_C3_ROUND
+// One letter, drawn upright white-on-black, then rotated onto the canvas.
+const int kGlyph = 21;
 TFT_eSprite gGlyph(&tft);
 bool gGlyphOk = false;
 
 float rimArcLen(const Marquee& m) { return kRimR * fabsf(m.to - m.from) * (float)M_PI / 180; }
 
-int glyphWidth(char c) { return c == kMark ? 10 : g().textWidth(String(c).c_str(), 2); }
+// Bytes in the character at p: UTF-8 sequences with a city font (station
+// names like "Saint-Lazare" or "King's Cross"), single bytes otherwise.
+int charLen(const char* p) {
+  uint8_t c = (uint8_t)*p;
+  if (!gPack || c < 0xC0) return 1;
+  int n = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+  for (int i = 1; i < n; i++)
+    if (((uint8_t)p[i] & 0xC0) != 0x80) return 1;
+  return n;
+}
+
+int glyphWidth(const char* p, int len) {
+  if (*p == kBadge) return 15;
+  char one[5] = {};
+  memcpy(one, p, len);
+  return gGlyph.textWidth(one, 2);  // the city font when loaded, else font 2
+}
 int rimTextWidth(const char* s) {
   int w = 0;
-  for (; *s; s++) w += glyphWidth(*s);
+  for (int n; *s; s += n) w += glyphWidth(s, n = charLen(s));
   return w;
 }
 
@@ -243,27 +264,31 @@ void fillRimBand(float from, float to, uint16_t color) {
   }
 }
 
-// Put the upright letter in gGlyph (ink = anything but `key`) on the canvas,
-// centered at (x, y) and turned by `rad` clockwise, anti-aliased: each screen
-// pixel takes 4x4 samples of the letter and blends by the share that hit ink.
-void stampRotated(int x, int y, float rad, uint16_t key, uint16_t fg) {
+// Brightness 0..63 of a white-on-black sprite pixel (stored byte-swapped).
+inline int coverage(uint16_t swapped) { return (((swapped >> 8) | (swapped << 8)) >> 5) & 0x3F; }
+
+// Put the upright letter in gGlyph (white on black; grey = partly covered)
+// on the canvas, centered at (x, y), turned by `rad` clockwise and
+// anti-aliased: each screen pixel averages 4x4 samples of the letter.
+void stampRotated(int x, int y, float rad, uint16_t fg) {
   const uint16_t* px = (const uint16_t*)gGlyph.getPointer();
-  uint16_t keySwapped = (key >> 8) | (key << 8);  // sprites store colors byte-swapped
-  float c = cosf(rad), s = sinf(rad);
-  for (int dy = -12; dy <= 12; dy++)
-    for (int dx = -12; dx <= 12; dx++) {
-      int hits = 0;
+  float c = cosf(rad), s = sinf(rad), mid = kGlyph / 2.0f;
+  for (int dy = -15; dy <= 15; dy++)
+    for (int dx = -15; dx <= 15; dx++) {
+      int sum = 0;
       for (int sy = 0; sy < 4; sy++)
         for (int sx = 0; sx < 4; sx++) {
           float ox = dx + (sx + 0.5f) / 4 - 0.5f, oy = dy + (sy + 0.5f) / 4 - 0.5f;
-          int u = (int)floorf(8.5f + ox * c + oy * s), v = (int)floorf(8.5f - ox * s + oy * c);
-          if (u >= 0 && u < 17 && v >= 0 && v < 17 && px[v * 17 + u] != keySwapped) hits++;
+          int u = (int)floorf(mid + ox * c + oy * s), v = (int)floorf(mid - ox * s + oy * c);
+          if (u >= 0 && u < kGlyph && v >= 0 && v < kGlyph) sum += coverage(px[v * kGlyph + u]);
         }
-      if (!hits) continue;
+      if (!sum) continue;
       int X = x + dx, Y = y + dy;
-      canvas.drawPixel(X, Y, hits == 16 ? fg : canvas.alphaBlend(hits * 255 / 16, fg, canvas.readPixel(X, Y)));
+      canvas.drawPixel(X, Y, sum == 16 * 63 ? fg : canvas.alphaBlend(sum * 255 / (16 * 63), fg, canvas.readPixel(X, Y)));
     }
 }
+
+uint16_t rgb565(uint32_t rgb) { return toRgb565({(uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb}); }
 
 void drawRimFrame(Marquee& m, int offset) {
   TFT_eSPI& d = g();
@@ -273,67 +298,68 @@ void drawRimFrame(Marquee& m, int offset) {
   float len = rimArcLen(m);
   // Short text is centered on its arc; long text starts at its beginning.
   float s = m.textW < len ? (len - m.textW) / 2 : -offset;
-  int cx = d.width() / 2;
-  for (const char* p = m.text; *p; p++) {
-    int w = glyphWidth(*p);
+  int cx = d.width() / 2, half = kGlyph / 2;
+  for (const char* p = m.text; *p;) {
+    int n = charLen(p), w = glyphWidth(p, n);
+    const char* ch = p;
+    p += n;
     float mid = s + w / 2.0f;
     s += w;
-    if (mid - w / 2.0f < -0.5f || mid + w / 2.0f > len + 0.5f || *p == ' ') continue;  // whole letters only
+    if (mid - w / 2.0f < -0.5f || mid + w / 2.0f > len + 0.5f || *ch == ' ') continue;  // whole letters only
     float deg = top ? from + mid / kRimR * 180 / (float)M_PI : from - mid / kRimR * 180 / (float)M_PI;
     float rad = deg * (float)M_PI / 180;
     int x = (int)lroundf(cx + kRimR * cosf(rad)), y = (int)lroundf(cx + kRimR * sinf(rad));
-    uint16_t key = m.fg ^ 0x0821;  // any color but the text's: transparent
-    gGlyph.fillSprite(key);
-    if (*p == kMark) {
-      if (gRimMark == 0) gGlyph.fillCircle(8, 8, 3, m.fg);
-      else if (gRimMark == 1) gGlyph.drawCircle(8, 8, 3, m.fg);
-      else {
-        gGlyph.drawLine(5, 5, 11, 11, m.fg);
-        gGlyph.drawLine(5, 11, 11, 5, m.fg);
-      }
-    } else {
-      char one[2] = {*p, 0};
-      gGlyph.setTextColor(m.fg);
-      gGlyph.setTextDatum(MC_DATUM);
-      gGlyph.drawString(one, 8, 8, 2);
+    if (*ch == kBadge) {  // round, so no rotation: the line's color, ringed in the text color
+      d.fillSmoothCircle(x, y, 6, m.fg, m.bg);
+      d.fillSmoothCircle(x, y, 5, rgb565(gBadgeColor), m.fg);
+      continue;
     }
-    stampRotated(x, y, (top ? deg + 90 : deg - 90) * (float)M_PI / 180, key, m.fg);
+    gGlyph.fillSprite(TFT_BLACK);
+    char one[5] = {};
+    memcpy(one, ch, n);
+    gGlyph.setTextColor(TFT_WHITE, TFT_BLACK);
+    gGlyph.setTextDatum(MC_DATUM);
+    gGlyph.drawString(one, half, half, 2);
+    stampRotated(x, y, (top ? deg + 90 : deg - 90) * (float)M_PI / 180, m.fg);
   }
   m.lastOffset = offset;
 }
 
-// Draw `text` in `font` shrunk to at most maxW wide, centered at (x, y),
-// smoothed: drawn full size off-screen, then each screen pixel blends by how
-// much of its 4x4 samples hit ink. For text that is too wide at full size.
+// Draw `text` (the countdown) in the city's digit font, or built-in `font`,
+// shrunk to at most maxW wide, centered at (x, y), smoothed: drawn full size
+// off-screen white on black, then each screen pixel averages 4x4 samples.
 void drawScaled(const char* text, int font, int x, int y, int maxW, uint16_t fg) {
   TFT_eSPI& d = g();
-  int tw = d.textWidth(text, font), th = d.fontHeight(font);
-  float k = tw > maxW ? (float)maxW / tw : 1.0f;
   TFT_eSprite src(&tft);
-  src.setColorDepth(8);
+  src.setColorDepth(16);
+  if (gPack) src.loadFont(gPack->font[kFontDigits]);
+  int tw = src.textWidth(text, font), th = src.fontHeight(font);
+  float k = tw > maxW ? (float)maxW / tw : 1.0f;
   if (!haveCanvas || !src.createSprite(tw, th)) {  // no memory: the 7-segment font fits as is
+    src.unloadFont();
     d.drawString(text, x, y, 7);
     return;
   }
   src.fillSprite(TFT_BLACK);
-  src.setTextColor(TFT_WHITE);
+  src.setTextColor(TFT_WHITE, TFT_BLACK);
   src.setTextDatum(TL_DATUM);
   src.drawString(text, 0, 0, font);
-  const uint8_t* px = (const uint8_t*)src.getPointer();
+  const uint16_t* px = (const uint16_t*)src.getPointer();
   int dw = (int)ceilf(tw * k), dh = (int)ceilf(th * k), left = x - dw / 2, top = y - dh / 2;
   for (int dy = 0; dy < dh; dy++)
     for (int dx = 0; dx < dw; dx++) {
-      int hits = 0;
+      int sum = 0;
       for (int sy = 0; sy < 4; sy++)
         for (int sx = 0; sx < 4; sx++) {
           int u = (int)((dx + (sx + 0.5f) / 4) / k), v = (int)((dy + (sy + 0.5f) / 4) / k);
-          if (u < tw && v < th && px[v * tw + u]) hits++;
+          if (u < tw && v < th) sum += coverage(px[v * tw + u]);
         }
-      if (!hits) continue;
+      if (!sum) continue;
       int X = left + dx, Y = top + dy;
-      canvas.drawPixel(X, Y, hits == 16 ? fg : canvas.alphaBlend(hits * 255 / 16, fg, canvas.readPixel(X, Y)));
+      canvas.drawPixel(X, Y, sum == 16 * 63 ? fg : canvas.alphaBlend(sum * 255 / (16 * 63), fg, canvas.readPixel(X, Y)));
     }
   src.deleteSprite();
+  src.unloadFont();
 }
 
 // Write `text` along the top (arc from..to, clockwise) or bottom (from..to,
@@ -343,7 +369,7 @@ void drawRim(int8_t rim, const char* text, uint16_t fg, uint16_t bg, float from,
   TFT_eSPI& d = g();
   if (!haveCanvas || !gGlyphOk) {
     String flat = text;
-    flat.replace(String(kMark), "");
+    flat.replace(String(kBadge), "");
     d.setTextColor(fg, bg);
     d.setTextDatum(MC_DATUM);
     int y = rim == kRimTop ? 22 : 140;
@@ -364,7 +390,34 @@ void drawRim(int8_t rim, const char* text, uint16_t fg, uint16_t bg, float from,
   if (m.textW > m.w && &m != &tmp) gNumMarquees++;  // scrolls
   drawRimFrame(m, 0);
 }
+// Draw with one of the city's fonts if there is one (else built-in `font`).
+void drawCityText(const char* text, FontRole role, int font, int x, int y, uint16_t fg, uint16_t bg) {
+  TFT_eSPI& d = g();
+  if (gPack && haveCanvas) {
+    d.loadFont(gPack->font[role]);
+    d.setTextColor(fg);  // smooth fonts then blend with what's on the canvas (rim, yellow band)
+  } else {
+    d.setTextColor(fg, bg);
+  }
+  d.setTextDatum(MC_DATUM);
+  d.drawString(text, x, y, font);
+  if (gPack && haveCanvas) d.unloadFont();
+}
+int cityTextWidth(const char* text, FontRole role, int font) {
+  TFT_eSPI& d = g();
+  if (!gPack || !haveCanvas) return d.textWidth(text, font);
+  d.loadFont(gPack->font[role]);
+  int w = d.textWidth(text);
+  d.unloadFont();
+  return w;
+}
 #else
+void drawCityText(const char* text, FontRole, int font, int x, int y, uint16_t fg, uint16_t bg) {
+  g().setTextColor(fg, bg);
+  g().setTextDatum(MC_DATUM);
+  g().drawString(text, x, y, font);
+}
+int cityTextWidth(const char* text, FontRole, int font) { return g().textWidth(text, font); }
 void drawRimFrame(Marquee&, int) {}
 int rimTextWidth(const char* s) { return g().textWidth(s, 2); }
 void drawScaled(const char* text, int, int x, int y, int, uint16_t) { g().drawString(text, x, y, 7); }
@@ -485,6 +538,13 @@ void describeTrip(const BoardView& v, const Departure& t, const char* prefix, ch
   snprintf(out, cap, "%s%s %s%s to %s%s", prefix, dep, v.stationName, route, destLong(v, t), arr);
 }
 
+// The line's color: from the provider (online systems) or the timetable's line.
+uint32_t lineColor(const BoardView& v, const Departure& t) {
+  if (t.color) return t.color;
+  if (v.net && t.line >= 0 && t.line < v.net->numLines) return Departure::kHasColor | v.net->lines[t.line].color;
+  return 0;
+}
+
 // Round screen. Across the top edge: data source, clock, and the train's
 // track or trouble. Middle: minutes and what to do. Along the bottom edge:
 // the train, e.g. "16:02 Stoke Newington to Liverpool Street 16:27". A late
@@ -503,33 +563,37 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   d.setTextColor(fg, bg);
   d.setTextDatum(MC_DATUM);
 
-  // Top: mark (dot = live, ring = timetable, cross = no Wi-Fi), clock with
-  // EST/EDT, then the track once announced, or what's wrong.
-  gRimMark = !v.wifiOk ? 2 : v.live ? 0 : 1;
+  // Top: a dot in the line's color (when known), the clock with EST/EDT,
+  // then what's worth knowing: the track once announced, what's wrong, or
+  // that the times are only the timetable's.
+  bool offerNext = isRed(whole, v.settings->timing) && v.count > 1;
+  const Departure& shown = offerNext ? v.trains[1] : t;
+  gBadgeColor = lineColor(v, shown);
   fmtClock(v.now, clock, sizeof clock, false, true);
-  int n = snprintf(buf, sizeof buf, "%c %s", kMark, clock);
-  if (t.live && t.bus()) snprintf(buf + n, sizeof buf - n, "  BUS");
+  int n = snprintf(buf, sizeof buf, gBadgeColor ? "%c %s" : "%.0s%s", kBadge, clock);
+  if (!v.wifiOk) snprintf(buf + n, sizeof buf - n, "  no Wi-Fi");
+  else if (t.live && t.bus()) snprintf(buf + n, sizeof buf - n, "  BUS");
   else if (isLate(t, v.settings->timing)) snprintf(buf + n, sizeof buf - n, "  +%d late", t.lateMinutes());
   else if (t.live && t.track[0]) snprintf(buf + n, sizeof buf - n, "  %s %s", v.trackWord, t.track);
+  else if (!v.live) snprintf(buf + n, sizeof buf - n, "  timetable");
   // Its arc: just wide enough (at least 10 o'clock to 2), centered at 12.
   float half = rimTextWidth(buf) / kRimR * 90 / (float)M_PI + 2;
   if (half < 30) half = 30;
   if (half > 100) half = 100;
   drawRim(kRimTop, buf, bandFg, bandBg, 270 - half, 270 + half);
 
-  // Minutes (font 8: digits only), or h:mm (font 7) when far off.
+  // Minutes in the city's digits (or font 8), or h:mm shrunk to fit when far off.
   if (whole < 100) snprintf(buf, sizeof buf, "%d", whole);
   else snprintf(buf, sizeof buf, "%d:%02d", whole / 60, whole % 60);
-  d.setTextColor(fg, bg);
-  d.setTextDatum(MC_DATUM);
-  if (whole < 100) d.drawString(buf, cx, 60, 8);
-  else drawScaled(buf, 8, cx, 66, 100, fg);  // "2:15" is too wide for font 8: shrink it, clear of the rim
-  drawFit(urgencyShortMessage(whole, v.settings->timing), cx, 110, 4, widthFor(110, 20));
+  if (whole < 100) drawCityText(buf, kFontDigits, 8, cx, 60, fg, bg);
+  else drawScaled(buf, 8, cx, 66, 100, fg);  // "2:15" is too wide at full size: shrink it, clear of the rim
+  const char* msg = urgencyShortMessage(whole, v.settings->timing);
+  if (gPack) drawCityText(msg, kFontText, 4, cx, 110, fg, bg);
+  else drawFit(msg, cx, 110, 4, widthFor(110, 20));
 
   // Bottom: this train; when it's red ("only if you run") and another is
   // coming, the next one instead.
-  bool offerNext = isRed(whole, v.settings->timing) && v.count > 1;
-  describeTrip(v, offerNext ? v.trains[1] : t, offerNext ? "Next " : "", buf, sizeof buf);
+  describeTrip(v, shown, offerNext ? "Next " : "", buf, sizeof buf);
   // Everything else, reading from the upper left, down, along the bottom and up the right.
   drawRim(kRimBottom, buf, bandFg, bandBg, 270 - half - kRimGap, -90 + half + kRimGap);
 }
@@ -620,9 +684,7 @@ void drawAlert(const BoardView& v) {
   d.fillScreen(kYellow);
   // Warning sign: black triangle, yellow "!".
   d.fillTriangle(cx, y0 + 6, cx - 24, y0 + 47, cx + 24, y0 + 47, TFT_BLACK);
-  d.setTextColor(kYellow, TFT_BLACK);
-  d.setTextDatum(MC_DATUM);
-  d.drawString("!", cx, y0 + 34, 4);
+  drawCityText("!", kFontText, 4, cx, y0 + 34, kYellow, TFT_BLACK);
 
   char big[16], word[24], detail[48], sched[16], now[16];
   fmtClock((time_t)t.dep, now, sizeof now, false);
@@ -637,6 +699,14 @@ void drawAlert(const BoardView& v) {
     snprintf(detail, sizeof detail, "%s now %s", sched, now);
   }
   d.setTextColor(TFT_BLACK, kYellow);
+  d.setTextDatum(MC_DATUM);
+  if (gPack) {  // the city's fonts; a word too long for the big one gets the small one
+    drawCityText(big, kFontText, 4, cx, y0 + 66, TFT_BLACK, kYellow);
+    FontRole wr = cityTextWidth(word, kFontText, 4) < widthFor(y0 + 92, 22) ? kFontText : kFontRim;
+    drawCityText(word, wr, 4, cx, y0 + 92, TFT_BLACK, kYellow);
+    drawCityText(detail, kFontRim, 2, cx, y0 + 118, TFT_BLACK, kYellow);
+    return;
+  }
   drawFit(big, cx, y0 + 66, 4, widthFor(y0 + 66, 22));
   drawFit(word, cx, y0 + 92, 4, widthFor(y0 + 92, 22));
   drawFit(detail, cx, y0 + 118, 2, widthFor(y0 + 118, 14));
@@ -647,6 +717,18 @@ void drawAlert(const BoardView& v) {
 bool boardHasAlert(const BoardView& v) { return v.count > 0 && disrupted(v.trains[0], v.settings->timing); }
 
 void displaySetClock24(bool on) { gClock24 = on; }
+
+void displaySetFonts(const FontPack* pack) {
+#ifdef BOARD_C3_ROUND
+  if (pack == gPack) return;
+  gPack = pack;
+  if (!gGlyphOk) return;
+  gGlyph.unloadFont();
+  if (pack) gGlyph.loadFont(pack->font[kFontRim]);  // stays loaded: every rim letter uses it
+#else
+  (void)pack;  // the rectangular screens keep their built-in fonts
+#endif
+}
 
 void displayTick() {
   static uint32_t last = 0;
@@ -676,8 +758,7 @@ void displayBegin() {
   canvas.setColorDepth(16);
   haveCanvas = canvas.createSprite(tft.width(), tft.height()) != nullptr;
   gGlyph.setColorDepth(16);
-  gGlyphOk = gGlyph.createSprite(17, 17) != nullptr;  // one letter of the rim text
-  gGlyph.setPivot(8, 8);
+  gGlyphOk = gGlyph.createSprite(kGlyph, kGlyph) != nullptr;  // one letter of the rim text
   if (!haveCanvas) tft.fillScreen(TFT_BLACK);
 #else
   tft.setRotation(1);  // landscape

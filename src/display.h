@@ -2,6 +2,7 @@
 #include <time.h>
 
 #include "departure.h"
+#include "fontpack.h"
 #include "netdata.h"
 #include "settings.h"
 #include "urgency.h"
@@ -23,6 +24,8 @@ struct BoardView {
 };
 
 void displayBegin();
+// The city's fonts (fontpack.h), or nullptr for the built-in ones. Round screen only.
+void displaySetFonts(const FontPack* pack);
 // 24-hour clock (London) instead of 12-hour (New York, Boston).
 void displaySetClock24(bool on);
 // Call often (every loop): scrolls names too long for their line.

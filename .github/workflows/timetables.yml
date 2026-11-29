@@ -1,8 +1,9 @@
 name: timetables
 
 # Weekly (and on demand): rebuild every railroad's timetable from the agencies'
-# GTFS and publish them as the "timetables" release, where trackers download
-# them (TIMETABLE_URL in include/config.h). Assets are replaced in place.
+# GTFS, and each city's font pack (tools/gen_fonts.py), and publish them as the
+# "timetables" release, where trackers download them (TIMETABLE_URL in
+# include/config.h). Assets are replaced in place.
 on:
   schedule:
     - cron: "17 6 * * 1"  # Mondays, 06:17 UTC
@@ -19,12 +20,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install platformio
+      - run: pip install platformio pillow
       - name: Generate
-        run: python3 tools/gen_schedule.py
+        run: |
+          python3 tools/gen_schedule.py
+          python3 tools/gen_fonts.py   # adds the font packs to index.json
       - name: Check they load (same code as the device)
         run: |
-          cp build/timetables/mbta.ttd build/timetables/lirr.ttd test/data/
+          cp build/timetables/mbta.ttd build/timetables/lirr.ttd build/timetables/fnt-uk.ttd test/data/
           pio test -e native -f test_core -f test_timetable_sync
       - name: Publish
         env:

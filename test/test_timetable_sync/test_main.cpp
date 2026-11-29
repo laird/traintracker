@@ -1,6 +1,7 @@
 // Downloaded timetables: fetch from the published index, store in flash,
 // survive power-off, and never replace good data with a bad download.
 #include "../helpers/helpers.h"
+#include "fontpack.h"
 #include "timetable_sync.h"
 
 // NOR flash in RAM: erase sets 0xFF, writes can only clear bits; contents
@@ -167,6 +168,10 @@ void test_used_until_it_expires() {
   uint32_t mbtaUntil = timetableValidUntil(agencyByKey("mbta"));
   uint32_t nycUntil = timetableValidUntil(agencyByKey("lirr"));  // the earliest-ending NYC railroad here
   TEST_ASSERT_GREATER_THAN(20261200, mbtaUntil);
+  // (Each city's font pack is in place: see test_font_packs for that part.)
+  FontPack dummy;
+  registerFontPack("fnt-us", dummy);
+  registerFontPack("fnt-uk", dummy);
   // Well before the end: keep using it.
   TEST_ASSERT_FALSE(TimetableSync::renewalDue("bos", 20261129, 3));
   // Within 3 days of the end, or past it: time for the new one.
@@ -178,8 +183,74 @@ void test_used_until_it_expires() {
   TEST_ASSERT_FALSE(TimetableSync::renewalDue("lon", 20990101, 3));
 }
 
+// London has no railroad timetables, but its font pack (Railway) is fetched
+// the same way, kept across power-off, and checked before it's ever drawn.
+void test_font_packs() {
+  std::vector<uint8_t> pack = readFile("test/data/fnt-uk.ttd");
+  FontPack f;
+  TEST_ASSERT_TRUE(parseFontPack(pack.data(), pack.size(), &f));
+  TEST_ASSERT_EQUAL(1, f.version);
+  for (int i = 0; i < kNumFontRoles; i++) {
+    TEST_ASSERT_NOT_NULL(f.font[i]);
+    TEST_ASSERT_GREATER_THAN(1000, f.len[i]);
+  }
+  // Damaged packs are refused: truncated, a font's offset out of range, a glyph table that lies.
+  TEST_ASSERT_FALSE(parseFontPack(pack.data(), pack.size() - 1, &f));
+  std::vector<uint8_t> bad = pack;
+  bad[20] = 0xFF, bad[21] = 0xFF, bad[22] = 0xFF;  // length of font 0
+  TEST_ASSERT_FALSE(parseFontPack(bad.data(), bad.size(), &f));
+  bad = pack;
+  uint32_t off0 = bad[16] | bad[17] << 8 | bad[18] << 16;
+  bad[off0 + 24 + 4 + 3] = 250, bad[off0 + 24 + 8 + 3] = 250;  // first glyph: 250x250 px
+  TEST_ASSERT_FALSE(parseFontPack(bad.data(), bad.size(), &f));
+  TEST_ASSERT_EQUAL(0, fontPackVersion((const uint8_t*)"TTD1....", 8));
+
+  // Not stored yet: London needs a download; published: it's fetched.
+  TEST_ASSERT_TRUE(TimetableSync::renewalDue("lon", 20261129, 3));
+  RamFlash flash(1536 * 1024);
+  MockFetcher f2;
+  char json[120];
+  snprintf(json, sizeof json, R"({"fnt-uk":{"version":1,"size":%zu,"kind":"font"}})", pack.size());
+  f2.on("index.json", text(json));
+  f2.on("fnt-uk.ttd", pack);
+  {
+    TimetableSync sync(flash, kBase);
+    SyncResult r = sync.sync("lon", f2);
+    TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+    TEST_ASSERT_EQUAL(1, r.downloaded);
+    TEST_ASSERT_NOT_NULL(fontPackByKey("fnt-uk"));
+    TEST_ASSERT_NULL(fontPackByKey("fnt-us"));  // only this city's
+    TEST_ASSERT_FALSE(TimetableSync::renewalDue("lon", 20261129, 3));
+    TEST_ASSERT_TRUE(sync.sync("lon", f2).ok);  // current: not fetched again
+    TEST_ASSERT_EQUAL(1, f2.count("fnt-uk.ttd"));
+  }
+  clearFontPacks();
+  {
+    TimetableSync reboot(flash, kBase);  // power cycle: still there
+    reboot.load();
+    const FontPack* p = fontPackByKey("fnt-uk");
+    TEST_ASSERT_NOT_NULL(p);
+    TEST_ASSERT_EQUAL_MEMORY(pack.data() + (pack[16] | pack[17] << 8 | pack[18] << 16), p->font[0], 64);
+  }
+  // A damaged download is not used.
+  clearFontPacks();
+  RamFlash flash2(1536 * 1024);
+  MockFetcher f3;
+  std::vector<uint8_t> corrupt = pack;
+  corrupt[20] = 0xFF, corrupt[21] = 0xFF, corrupt[22] = 0xFF;
+  f3.on("index.json", text(json));
+  f3.on("fnt-uk.ttd", corrupt);
+  TimetableSync sync3(flash2, kBase);
+  SyncResult r = sync3.sync("lon", f3);
+  TEST_ASSERT_FALSE(r.ok);
+  TEST_ASSERT_NULL(fontPackByKey("fnt-uk"));
+}
+
 void setUp() {}
-void tearDown() { clearDownloadedNets(); }
+void tearDown() {
+  clearDownloadedNets();
+  clearFontPacks();
+}
 
 int main() {
   useTimeZone("EST5EDT,M3.2.0,M11.1.0");
@@ -189,5 +260,6 @@ int main() {
   RUN_TEST(test_bad_downloads_change_nothing_usable);
   RUN_TEST(test_corrupted_flash_is_ignored);
   RUN_TEST(test_used_until_it_expires);
+  RUN_TEST(test_font_packs);
   return UNITY_END();
 }

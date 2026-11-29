@@ -6,7 +6,7 @@
 // Map what's stored and make it available (call at boot, before using stops).
 int timetablesBegin();
 
-// Does this city have railroads whose timetables can be downloaded?
+// Does this city have anything to download: railroad timetables or its font pack?
 bool cityHasTimetables(const char* cityKey);
 
 // Are any of the city's timetables missing or about to run out (today: YYYYMMDD)?

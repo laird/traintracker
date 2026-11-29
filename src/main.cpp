@@ -15,6 +15,7 @@
 
 #include "config.h"
 #include "display.h"
+#include "fontpack.h"
 #include "feed.h"
 #include "network.h"
 #include "ota_device.h"
@@ -220,6 +221,12 @@ void drawRunningScreen() {
   }
 }
 
+// The city's own look-alike typeface, once downloaded (built-in fonts until then).
+void useCityFonts() {
+  const City* city = cityByKey(gSettings.city);
+  displaySetFonts(city ? fontPackByKey(city->fontKey) : nullptr);
+}
+
 // Railroad timetables are used until they run out. Once a day, check whether
 // any is missing or ends within TIMETABLE_RENEW_DAYS; only then download
 // (hourly retries while that keeps failing).
@@ -244,6 +251,7 @@ void maybeUpdateTimetables() {
   char status[48];
   failing = !timetablesUpdate(gSettings.city, deviceFetcher(), status, sizeof status);
   resolveStop();  // the tables may have been replaced
+  useCityFonts();
   gScreenKey = 0;
 }
 
@@ -293,6 +301,7 @@ void setup() {
   if (!city) city = &cityAt(0);
   configTzTime(city->tz, "pool.ntp.org", "time.nist.gov");  // EST/EDT, GMT/BST, ...
   displaySetClock24(city->clock24);
+  useCityFonts();
 
   // Setup network: short name (so its QR code is the small 25x25 kind) and a
   // fresh random password each boot -- it only ever travels via the QR code.

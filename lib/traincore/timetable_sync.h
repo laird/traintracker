@@ -3,9 +3,10 @@
 //
 // The release workflow publishes <key>.ttd files plus index.json
 // ({"mnr": {"version": 20261129, "size": 274942}, ...}) under a fixed URL.
-// sync() downloads the city's railroads when the index has a newer version
-// than what's compiled in or stored; load() maps what's stored and hands it
-// to agencyByKey() (see network.h).
+// sync() downloads the city's railroads, and its font pack (fontpack.h), when
+// the index has a newer version than what's compiled in or stored; load()
+// maps what's stored and hands it to agencyByKey() (see network.h) and
+// fontPackByKey().
 //
 // Flash layout: a 4 KB directory at 0, then each timetable at a 4 KB
 // boundary. The directory is written last, so a failed or interrupted
@@ -44,7 +45,8 @@ class TimetableSync {
   TimetableSync(FlashArea& area, const char* baseUrl) : area_(area), baseUrl_(baseUrl) {}
   ~TimetableSync() { unload(); }
 
-  // Map and register what's stored. Returns how many timetables were loaded.
+  // Map and register what's stored. Returns how many timetables were loaded
+  // (font packs are registered too, not counted).
   int load();
   // Bring the city's railroads up to date (blocking; seconds to a minute).
   SyncResult sync(const char* cityKey, Fetcher& f);
@@ -53,7 +55,8 @@ class TimetableSync {
 
   // Each timetable is valid through its last service date. A city needs new
   // ones when any of its railroads has none, or its timetable ends within
-  // renewDays of today (YYYYMMDD). Until then the current ones are used.
+  // renewDays of today (YYYYMMDD), or its font pack isn't stored yet.
+  // Until then the current ones are used.
   static bool renewalDue(const char* cityKey, uint32_t today, int renewDays);
 
  private:
