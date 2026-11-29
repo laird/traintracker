@@ -13,9 +13,13 @@ struct BoardView {
   bool wifiOk = false;
   time_t now = 0;
   const Settings* settings = nullptr;
+  const char* stationName = "";  // for the big screens' header
+  const char* hubName = "";      // "NYC", "Boston"
 };
 
 void displayBegin();
+// The round Train Tracker logo (power-on); caption shown under it on big screens.
+void displayLogo(const char* caption);
 // Two lines of text on black, centered.
 void displayMessage(const char* title, const char* detail);
 // Up to 5 short lines of information (station, IP address, ...).

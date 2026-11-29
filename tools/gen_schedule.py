@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
-"""Generate lib/traincore/network_data.h from the Metro-North static GTFS feed.
+"""Generate lib/traincore/data/<agency>.h from each railroad's static GTFS.
 
-The table holds every Metro-North station (name, lines, distance from Grand
-Central) and every departure from every station, grouped into "day types"
-(sets of dates with identical service). The device uses it:
+Each table holds the railroad's stations (name, lines, distance from the city
+hub), aliases for platform-level stop ids, and every departure from every
+station, grouped into "day types" (sets of dates with identical service).
+The device uses it:
 
-  * to fill the station picker on the Wi-Fi setup page,
-  * to tell inbound from outbound trains in the live feed (inbound = the next
-    stop is closer to Grand Central),
-  * as the timetable fallback when the live feed is unavailable, and beyond
-    the live feed's ~6 hour window.
+  * to fill the station picker on the setup page,
+  * to tell "toward the city" from "away" in live data: per station, the set of
+    stations that follow it on inbound trips and on outbound trips (from the
+    railroad's own direction_id), so a live train's next stop says which way
+    it is going -- even on lines that curve back toward the city,
+  * as the timetable when live data is unavailable or beyond its horizon.
+
+Departures are stored compactly, 4 bytes each: minutes since the previous
+departure in the same list (1 byte, 255 = escape: next 2 bytes absolute),
+ride time to the last stop (1 byte), last stop (1 byte), line|direction (1 byte).
 
 Usage:
-    python3 tools/gen_schedule.py                  # download the current feed
-    python3 tools/gen_schedule.py --zip gtfsmnr.zip
-
-Re-run it when Metro-North publishes a new timetable (a few times a year);
-the device shows "SCHED*" once the table's last date has passed.
+    python3 tools/gen_schedule.py                # all railroads, downloading GTFS
+    python3 tools/gen_schedule.py mnr lirr       # some
+    python3 tools/gen_schedule.py --zip mnr=gtfsmnr.zip
 """
 import argparse
 import collections
@@ -25,22 +29,50 @@ import datetime as dt
 import io
 import math
 import pathlib
+import re
 import sys
 import urllib.request
 import zipfile
 
-FEED_URL = "https://rrgtfsfeeds.s3.amazonaws.com/gtfsmnr.zip"
-HUB_STOP = "1"  # Grand Central: "toward NYC" means getting closer to it
-OUT = pathlib.Path(__file__).resolve().parent.parent / "lib" / "traincore" / "network_data.h"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+OUT_DIR = ROOT / "lib" / "traincore" / "data"
 
-# route_id -> short display name, in picker order.
-LINES = {"1": "Hudson", "2": "Harlem", "3": "New Haven", "4": "New Canaan", "5": "Danbury", "6": "Waterbury"}
-
-# Short names for small screens (others are cut to fit).
-SHORT = {"Grand Central": "GCT", "Harlem-125 St": "125 St", "Croton-Harmon": "Croton",
-         "Poughkeepsie": "P'keepsie", "Southeast": "Southeast", "Stamford": "Stamford",
-         "New Haven-State St": "NH State St", "New Haven": "New Haven", "Wassaic": "Wassaic",
-         "North White Plains": "N White Pl", "White Plains": "White Pl", "Mount Kisco": "Mt Kisco"}
+AGENCIES = {
+    "mnr": dict(
+        name="Metro-North", region="NYC", url="https://rrgtfsfeeds.s3.amazonaws.com/gtfsmnr.zip",
+        hub=(40.752998, -73.977056), hub_name="NYC",  # Grand Central
+        inbound_dir="1",
+        line_names={"1": "Hudson", "2": "Harlem", "3": "New Haven", "4": "New Canaan", "5": "Danbury",
+                    "6": "Waterbury"},
+        short={"Grand Central": "GCT", "Harlem-125 St": "125 St", "Croton-Harmon": "Croton",
+               "Poughkeepsie": "P'keepsie", "New Haven-State St": "NH State St", "North White Plains": "N White Pl",
+               "White Plains": "White Pl", "Mount Kisco": "Mt Kisco"},
+    ),
+    "lirr": dict(
+        name="Long Island Rail Road", region="NYC", url="https://rrgtfsfeeds.s3.amazonaws.com/gtfslirr.zip",
+        hub=(40.75058844, -73.99358408), hub_name="NYC",  # Penn Station
+        inbound_dir="1",
+        line_names={}, strip_suffix=" Branch",
+        short={"Penn Station": "Penn", "Grand Central": "GCM", "Atlantic Terminal": "Atlantic",
+               "Long Island City": "LIC", "Hunterspoint Avenue": "Hunterspoint", "Port Washington": "Pt Washington"},
+    ),
+    "njt": dict(
+        name="NJ Transit", region="NYC",
+        url="https://content.njtransit.com/sites/default/files/developers-resources/rail_data.zip",
+        hub=(40.750046, -73.992358), hub_name="NYC",  # New York Penn
+        inbound_dir="0",  # NJ Transit: 0 = toward New York / Hoboken / Newark (Philadelphia on the AC line)
+        line_names={}, strip_suffix=" Line", title_case=True,
+        short={"New York Penn Station": "NY Penn", "Newark Penn Station": "Newark Penn",
+               "30th St. Phl.": "Phila 30th St", "Trenton Transit Center": "Trenton"},
+    ),
+    "mbta": dict(
+        name="MBTA Commuter Rail", region="BOS", url="https://cdn.mbta.com/MBTA_GTFS.zip",
+        hub=(42.3555, -71.0595), hub_name="Boston",  # between North and South Station
+        inbound_dir="1",
+        line_names={}, strip_suffix=" Line", parent_stations=True,
+        short={"South Station": "South Sta", "North Station": "North Sta", "Wickford Junction": "Wickford"},
+    ),
+}
 
 
 def read_csv(z, name):
@@ -49,7 +81,7 @@ def read_csv(z, name):
 
 
 def hms_to_min(s):
-    h, m, sec = (int(x) for x in s.split(":"))
+    h, m, sec = (int(x) for x in s.strip().split(":"))
     return h * 60 + m + (1 if sec >= 30 else 0)
 
 
@@ -63,37 +95,89 @@ def c_str(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--zip", help="local gtfsmnr.zip (default: download)")
-    ap.add_argument("--out", default=str(OUT))
-    args = ap.parse_args()
+SMALL_WORDS = {"of", "and", "at", "on", "the"}
+UPPER_WORDS = {"ny": "NY", "nj": "NJ", "phl.": "Phl.", "mtv": "MTV", "ii": "II"}
 
-    data = open(args.zip, "rb").read() if args.zip else urllib.request.urlopen(FEED_URL).read()
+
+def nice_name(name, title_case):
+    name = name.strip()
+    if not title_case:
+        return name
+    words = []
+    for i, w in enumerate(name.lower().split()):
+        if w in UPPER_WORDS:
+            words.append(UPPER_WORDS[w])
+        elif w in SMALL_WORDS and i:
+            words.append(w)
+        elif re.fullmatch(r"\d+(st|nd|rd|th)\.?", w):
+            words.append(w)
+        else:
+            words.append(re.sub(r"(^|[-/])([a-z])", lambda m: m.group(1) + m.group(2).upper(), w))
+    return " ".join(words)
+
+
+SHORTEN = [(r"/.*$", ""), (r" Station$", " Sta"), (r" Junction$", " Jct"), (r" Heights$", " Hts"),
+           (r" Landing$", " Ldg"), (r" Depot$", ""), (r"^Mount ", "Mt "), (r"^Port ", "Pt "),
+           (r"^North ", "N "), (r"^South ", "S "), (r"^East ", "E "), (r"^West ", "W "), (r"-on-Hudson$", "")]
+
+
+def short_name(name, overrides):
+    """Name for small screens: an override, else common abbreviations."""
+    if name in overrides:
+        return overrides[name]
+    for pat, rep in SHORTEN:
+        name = re.sub(pat, rep, name)
+    return name
+
+
+def generate(key, cfg, zip_path=None):
+    data = open(zip_path, "rb").read() if zip_path else urllib.request.urlopen(cfg["url"]).read()
     z = zipfile.ZipFile(io.BytesIO(data))
+    title = cfg.get("title_case", False)
 
+    routes = {r["route_id"]: r for r in read_csv(z, "routes.txt") if r.get("route_type", "2").strip() == "2"}
+    trips = {r["trip_id"]: r for r in read_csv(z, "trips.txt") if r["route_id"] in routes}
     stops = {r["stop_id"]: r for r in read_csv(z, "stops.txt")}
-    trips = {r["trip_id"]: r for r in read_csv(z, "trips.txt") if r["route_id"] in LINES}
-    hub = (float(stops[HUB_STOP]["stop_lat"]), float(stops[HUB_STOP]["stop_lon"]))
-    dist = {sid: km(hub, (float(s["stop_lat"]), float(s["stop_lon"]))) for sid, s in stops.items()}
+
+    def station_of(sid):
+        """The station a stop id belongs to (its parent, where the feed lists platforms)."""
+        if cfg.get("parent_stations"):
+            p = stops[sid].get("parent_station", "").strip()
+            if p:
+                return p
+        return sid
+
+    dist = {}
+
+    def d(sid):
+        st = station_of(sid)
+        if st not in dist:
+            s = stops[st]
+            dist[st] = km(cfg["hub"], (float(s["stop_lat"]), float(s["stop_lon"])))
+        return dist[st]
 
     by_trip = collections.defaultdict(list)
     for r in read_csv(z, "stop_times.txt"):
         if r["trip_id"] in trips:
             by_trip[r["trip_id"]].append(r)
 
-    # Passenger stations: stops where someone may board or alight (drops yards
-    # and maintenance facilities that only appear on non-revenue moves).
     def boards(r):
-        return r.get("pickup_type", "0") != "1"
+        return r.get("pickup_type", "0").strip() != "1"
 
     def alights(r):
-        return r.get("drop_off_type", "0") != "1"
+        return r.get("drop_off_type", "0").strip() != "1"
 
-    # Departures per (service_id, stop): (dep, route, inbound, last stop, its arrival).
+    def is_inbound(t, a, b):
+        did = t.get("direction_id", "").strip()
+        if did in ("0", "1"):
+            return did == cfg["inbound_dir"]
+        return d(b["stop_id"]) < d(a["stop_id"])  # no direction_id: closer to the hub = inbound
+
     lines_at = collections.defaultdict(set)
+    aliases = collections.defaultdict(set)  # station -> platform stop ids
+    follows = {True: collections.defaultdict(set), False: collections.defaultdict(set)}
     service_events = collections.defaultdict(lambda: collections.defaultdict(set))
-    mismatches = 0
+    agree = disagree = 0
     for tid, rows in by_trip.items():
         rows.sort(key=lambda r: int(r["stop_sequence"]))
         t = trips[tid]
@@ -102,143 +186,217 @@ def main():
             continue  # non-revenue move
         term = public[-1]
         for r in public:
-            lines_at[r["stop_id"]].add(t["route_id"])
-        for a, b in zip(rows, rows[1:]):
-            inbound = dist[b["stop_id"]] < dist[a["stop_id"]]
-            if t.get("direction_id") in ("0", "1") and inbound != (t["direction_id"] == "1"):
-                mismatches += 1
-            if not boards(a) or a is term or int(a["stop_sequence"]) > int(term["stop_sequence"]):
-                continue  # drop-off only, or past the last passenger stop
-            service_events[t["service_id"]][a["stop_id"]].add(
-                (hms_to_min(a["departure_time"]), int(t["route_id"]), inbound, term["stop_id"],
+            lines_at[station_of(r["stop_id"])].add(t["route_id"])
+            if station_of(r["stop_id"]) != r["stop_id"]:
+                aliases[station_of(r["stop_id"])].add(r["stop_id"])
+        for i, a in enumerate(public[:-1]):
+            b = public[i + 1]
+            if station_of(a["stop_id"]) == station_of(b["stop_id"]):
+                continue
+            inbound = is_inbound(t, a, b)
+            if (d(b["stop_id"]) < d(a["stop_id"])) == inbound:
+                agree += 1
+            else:
+                disagree += 1
+            for later in public[i + 1:]:
+                follows[inbound][station_of(a["stop_id"])].add(station_of(later["stop_id"]))
+            if not boards(a):
+                continue
+            service_events[t["service_id"]][station_of(a["stop_id"])].add(
+                (hms_to_min(a["departure_time"]), t["route_id"], inbound, station_of(term["stop_id"]),
                  hms_to_min(term["arrival_time"])))
-    if mismatches:
-        print(f"warning: {mismatches} stop pairs where distance-based direction disagrees with direction_id")
 
-    # Active services per date.
     services_on = collections.defaultdict(set)
-    for r in read_csv(z, "calendar_dates.txt"):
-        if r["exception_type"] == "1":
-            services_on[r["date"]].add(r["service_id"])
     try:
         for r in read_csv(z, "calendar.txt"):
-            days = [r[d] == "1" for d in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")]
-            d = dt.datetime.strptime(r["start_date"], "%Y%m%d").date()
+            days = [r[x] == "1" for x in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")]
+            day = dt.datetime.strptime(r["start_date"], "%Y%m%d").date()
             end = dt.datetime.strptime(r["end_date"], "%Y%m%d").date()
-            while d <= end:
-                if days[d.weekday()]:
-                    services_on[d.strftime("%Y%m%d")].add(r["service_id"])
-                d += dt.timedelta(days=1)
-        for r in read_csv(z, "calendar_dates.txt"):
-            if r["exception_type"] == "2":
-                services_on[r["date"]].discard(r["service_id"])
+            while day <= end:
+                if days[day.weekday()]:
+                    services_on[day.strftime("%Y%m%d")].add(r["service_id"])
+                day += dt.timedelta(days=1)
     except KeyError:
-        pass  # MNR ships calendar_dates.txt only
+        pass
+    for r in read_csv(z, "calendar_dates.txt"):
+        if r["exception_type"].strip() == "1":
+            services_on[r["date"]].add(r["service_id"])
+        elif r["exception_type"].strip() == "2":
+            services_on[r["date"]].discard(r["service_id"])
 
-    # Stations: everything a train stops at, ordered by distance from GCT.
-    station_ids = sorted(lines_at, key=lambda s: (dist[s], s))
-    sidx = {s: i for i, s in enumerate(station_ids)}
-    if len(station_ids) > 255:
-        sys.exit("too many stations for uint8 indices")
-
-    # Day types: distinct sets of active services.
-    dates = sorted(d for d in services_on if any(s in service_events for s in services_on[d]))
+    # From yesterday on (yesterday's late trains run past midnight).
+    since = (dt.date.today() - dt.timedelta(days=1)).strftime("%Y%m%d")
+    dates = sorted(x for x in services_on if x >= since and any(s in service_events for s in services_on[x]))
     if not dates:
-        sys.exit("no service dates found")
-    daytype_of, daytypes = {}, []
-    for d in dates:
-        key = frozenset(s for s in services_on[d] if s in service_events)
-        if key not in daytype_of:
-            daytype_of[key] = len(daytypes)
-            daytypes.append(key)
-    date_rows = [(d, daytype_of[frozenset(s for s in services_on[d] if s in service_events)]) for d in dates]
+        sys.exit(f"{key}: no service dates from today on")
 
-    # Per station x day type: an event list (deduplicated across the whole network).
+    def line_name(rid):
+        r = routes[rid]
+        n = cfg["line_names"].get(rid) or r.get("route_long_name", "").strip() or r.get("route_short_name", "").strip()
+        n = nice_name(n, title)
+        suf = cfg.get("strip_suffix")
+        if suf and n.endswith(suf):
+            n = n[: -len(suf)]
+        return n
+
+    # Lines: routes with the same name are one line (NJ Transit lists some twice).
+    used = [rid for rid in routes if any(rid in v for v in lines_at.values())]
+    line_names_ordered = list(dict.fromkeys(line_name(r) for r in used))
+    if len(line_names_ordered) > 31:
+        sys.exit(f"{key}: too many lines")
+    lidx = {rid: line_names_ordered.index(line_name(rid)) for rid in used}
+    line_routes = {n: [r for r in used if line_name(r) == n] for n in line_names_ordered}
+
+    station_ids = sorted(lines_at, key=lambda s: (d(s), s))
+    if len(station_ids) > 254:
+        sys.exit(f"{key}: too many stations for uint8 indices")
+    sidx = {s: i for i, s in enumerate(station_ids)}
+
+    daytype_of, daytypes, date_rows = {}, [], []
+    for x in dates:
+        k = frozenset(s for s in services_on[x] if s in service_events)
+        if k not in daytype_of:
+            daytype_of[k] = len(daytypes)
+            daytypes.append(k)
+        date_rows.append((x, daytype_of[k]))
+
     lists, list_idx, grid = [], {}, []
+    long_rides = 0
     for st in station_ids:
-        for dtk in daytypes:
+        for dk in daytypes:
             ev = set()
-            for svc in dtk:
+            for svc in dk:
                 ev |= service_events[svc].get(st, set())
-            key = tuple(sorted((dep, route, inb, sidx[term], arr) for dep, route, inb, term, arr in ev))
-            if key not in list_idx:
-                list_idx[key] = len(lists)
-                lists.append(key)
-            grid.append(list_idx[key])
+            rows = []
+            for dep, rid, inb, term, arr in ev:
+                ride = arr - dep
+                if ride > 255:
+                    long_rides += 1
+                    ride = 255
+                rows.append((dep, max(ride, 0), sidx[term], lidx[rid] | (int(inb) << 7)))
+            k = tuple(sorted(set(rows)))
+            if k not in list_idx:
+                list_idx[k] = len(lists)
+                lists.append(k)
+            grid.append(list_idx[k])
+
+    blob, offsets = bytearray(), []
+    for l in lists:
+        offsets.append(len(blob))
+        prev = 0
+        for dep, ride, term, info in l:
+            delta = dep - prev
+            if 0 <= delta < 255:
+                blob.append(delta)
+            else:
+                blob += bytes((255, dep & 0xFF, dep >> 8))
+            prev = dep
+            blob += bytes((ride, term, info))
+    offsets.append(len(blob))
 
     per_wday = collections.defaultdict(collections.Counter)
-    for d, t in date_rows:
-        per_wday[(dt.datetime.strptime(d, "%Y%m%d").weekday() + 1) % 7][t] += 1
+    for x, t in date_rows:
+        per_wday[(dt.datetime.strptime(x, "%Y%m%d").weekday() + 1) % 7][t] += 1
     wday_default = [per_wday[w].most_common(1)[0][0] if per_wday[w] else 0 for w in range(7)]
 
-    offsets, events = [0], []
-    for l in lists:
-        events.extend(l)
-        offsets.append(len(events))
-
+    ns = f"net_{key}"
+    names = {s: nice_name(stops[s]["stop_name"], title) for s in station_ids}
+    n_dep = sum(len(l) for l in lists)
     L = [
         "// AUTO-GENERATED by tools/gen_schedule.py -- do not edit by hand.",
-        f"// Metro-North network: {len(station_ids)} stations, {len(daytypes)} day types, "
-        f"{len(events)} departures, service dates {dates[0]}..{dates[-1]}",
-        f"// Generated {dt.date.today().isoformat()} from {pathlib.Path(args.zip).name if args.zip else FEED_URL}",
+        f"// {cfg['name']}: {len(station_ids)} stations, {len(line_names_ordered)} lines, {len(daytypes)} day types, "
+        f"{n_dep} departures in {len(lists)} lists, service dates {dates[0]}..{dates[-1]}",
+        f"// Generated {dt.date.today().isoformat()} from {pathlib.Path(zip_path).name if zip_path else cfg['url']}",
         "#pragma once",
-        "#include <stdint.h>",
+        '#include "../netdata.h"',
         "",
-        "namespace net_data {",
+        f"namespace {ns} {{",
         "",
-        "struct Line { uint8_t routeId; const char* name; };",
-        "struct Station {",
-        "  uint16_t stopId;    // GTFS stop_id",
-        "  uint16_t distHm;    // straight-line distance from Grand Central, in 100 m",
-        "  uint8_t lines;      // bit (routeId-1) set for each line that stops here",
-        "  const char* name;",
-        "  const char* shortName;",
-        "};",
-        "// One departure. Times are minutes after service-day midnight (may exceed 1440).",
-        "struct Event { uint16_t dep; uint16_t arr; uint8_t term; uint8_t info; };  // info: route | inbound<<3",
-        "struct DateRow { uint32_t date; uint8_t dayType; };",
-        "",
-        f"static const uint8_t kHubStation = {sidx[HUB_STOP]};",
-        f"static const uint32_t kFirstDate = {dates[0]};",
-        f"static const uint32_t kLastDate = {dates[-1]};",
-        "",
-        f"static const Line kLines[{len(LINES)}] = {{",
+        "static const NetLine kLines[] = {",
     ]
-    L += [f"  {{{rid}, {c_str(n)}}}," for rid, n in LINES.items()]
-    L += ["};", f"static const uint8_t kNumLines = {len(LINES)};", "",
-          f"static const Station kStations[{len(station_ids)}] = {{"]
+    for name in line_names_ordered:
+        rids = line_routes[name]
+        color = routes[rids[0]].get("route_color", "").strip() or "888888"
+        L.append(f"  {{{c_str('|'.join(rids))}, {c_str(name)}, 0x{color.upper()}}},")
+    L += ["};", "", "static const NetStation kStations[] = {"]
     for s in station_ids:
-        name = stops[s]["stop_name"]
-        mask = sum(1 << (int(r) - 1) for r in lines_at[s])
-        L.append(f"  {{{s}, {round(dist[s] * 10)}, 0x{mask:02X}, {c_str(name)}, {c_str(SHORT.get(name, name.replace("-on-Hudson", "")))}}},")
-    L += ["};", f"static const uint8_t kNumStations = {len(station_ids)};", "",
-          f"static const Event kEvents[{len(events)}] = {{"]
-    for i in range(0, len(events), 5):
-        L.append("  " + " ".join(f"{{{d},{a},{t},{r | (int(b) << 3)}}}," for d, r, b, t, a in events[i:i + 5]))
-    L += ["};", "",
-          f"static const uint32_t kListOffsets[{len(offsets)}] = {{"]
-    for i in range(0, len(offsets), 16):
-        L.append("  " + " ".join(f"{o}," for o in offsets[i:i + 16]))
-    L += ["};", "",
-          f"static const uint8_t kNumDayTypes = {len(daytypes)};",
-          "// kStationDay[station * kNumDayTypes + dayType] -> index into kListOffsets.",
-          f"static const uint16_t kStationDay[{len(grid)}] = {{"]
-    for i in range(0, len(grid), len(daytypes)):
-        L.append("  " + " ".join(f"{g}," for g in grid[i:i + len(daytypes)]))
-    L += ["};", "",
-          "// Most common day type per weekday (0 = Sunday), used past kLastDate.",
-          f"static const uint8_t kWeekdayDefault[7] = {{{', '.join(map(str, wday_default))}}};", "",
-          f"static const DateRow kDates[{len(date_rows)}] = {{"]
+        n = names[s]
+        short = short_name(n, cfg["short"])
+        mask = sum(1 << lidx[r] for r in lines_at[s])
+        L.append(f"  {{{c_str(s)}, {c_str(n)}, {c_str(short)}, {round(d(s) * 10)}, 0x{mask:X}}},")
+    L += ["};", ""]
+    # Every platform of a station, not just those in the timetable: live data may name any.
+    if cfg.get("parent_stations"):
+        for sid, st in stops.items():
+            p = st.get("parent_station", "").strip()
+            if p in sidx and sid != p:
+                aliases[p].add(sid)
+    alias_rows = sorted((a, sidx[s]) for s in station_ids for a in aliases[s])
+    L.append("// Platform-level stop ids -> station, sorted for binary search.")
+    L.append("static const NetAlias kAliases[] = {")
+    L += [f"  {{{c_str(a)}, {i}}}," for a, i in alias_rows] or ['  {"", 0},']
+    L += ["};", ""]
+    by_id = sorted(range(len(station_ids)), key=lambda i: station_ids[i])
+    L.append("// Station indices sorted by stop id, for binary search.")
+    L.append(f"static const uint8_t kStationsById[] = {{{', '.join(map(str, by_id))}}};")
+    # Direction sets: per station, a bitset of stations that follow it on inbound
+    # trips, then one for outbound trips.
+    stride = (len(station_ids) + 7) // 8
+    sets = bytearray()
+    for s_ in station_ids:
+        for inb in (True, False):
+            bits = bytearray(stride)
+            for other in follows[inb][s_]:
+                j = sidx[other]
+                bits[j // 8] |= 1 << (j % 8)
+            sets += bits
+    L += ["", "// Per station: [stations after it on inbound trips][... on outbound trips], bitsets.",
+          f"static const uint8_t kFollows[{len(sets)}] = {{"]
+    for i in range(0, len(sets), 32):
+        L.append("  " + ",".join(str(b) for b in sets[i:i + 32]) + ",")
+    L += ["};"]
+    L += ["", f"static const uint8_t kEvents[{len(blob)}] = {{"]
+    for i in range(0, len(blob), 24):
+        L.append("  " + ",".join(str(b) for b in blob[i:i + 24]) + ",")
+    L += ["};", "", "static const uint32_t kListOffsets[] = {"]
+    for i in range(0, len(offsets), 12):
+        L.append("  " + ", ".join(map(str, offsets[i:i + 12])) + ",")
+    L += ["};", "", "// kStationDay[station * numDayTypes + dayType] -> list index",
+          "static const uint16_t kStationDay[] = {"]
+    for i in range(0, len(grid), 24):
+        L.append("  " + ", ".join(map(str, grid[i:i + 24])) + ",")
+    L += ["};", "", "static const NetDate kDates[] = {"]
     for i in range(0, len(date_rows), 6):
-        L.append("  " + " ".join(f"{{{a},{b}}}," for a, b in date_rows[i:i + 6]))
-    L += ["};", f"static const uint16_t kNumDates = {len(date_rows)};", "", "}  // namespace net_data", ""]
+        L.append("  " + " ".join(f"{{{a}, {b}}}," for a, b in date_rows[i:i + 6]))
+    L += ["};", "",
+          "static const NetData kData = {",
+          f"  {c_str(key)}, {c_str(cfg['name'])}, {c_str(cfg['region'])}, {c_str(cfg['hub_name'])}, {cfg['inbound_dir']},",
+          f"  kLines, {len(line_names_ordered)},",
+          f"  kStations, kStationsById, {len(station_ids)},",
+          f"  kFollows,",
+          f"  kAliases, {len(alias_rows)},",
+          f"  kEvents, kListOffsets, kStationDay, {len(daytypes)},",
+          f"  kDates, {len(date_rows)}, {{{', '.join(map(str, wday_default))}}},",
+          "};", "", f"}}  // namespace {ns}", ""]
 
-    out = pathlib.Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out = OUT_DIR / f"{key}.h"
     out.write_text("\n".join(L))
-    size = len(events) * 6 + len(offsets) * 4 + len(grid) * 2 + len(date_rows) * 8 + len(station_ids) * 40
-    print(f"wrote {out}: {len(station_ids)} stations, {len(daytypes)} day types, {len(lists)} lists, "
-          f"{len(events)} departures, ~{size // 1024} KB, dates {dates[0]}..{dates[-1]}")
+    size = len(sets) + len(blob) + 4 * len(offsets) + 2 * len(grid) + 8 * len(date_rows) + 40 * len(station_ids) + 12 * len(alias_rows)
+    print(f"{key}: {len(station_ids)} stations, {len(line_names_ordered)} lines, {len(daytypes)} day types, {n_dep} departures, "
+          f"~{size // 1024} KB, dates {dates[0]}..{dates[-1]}; straight-line direction agrees with "
+          f"direction_id on {agree}/{agree + disagree} hops" + (f"; {long_rides} rides capped at 255 min" if long_rides else ""))
+    return size
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("agencies", nargs="*", default=list(AGENCIES))
+    ap.add_argument("--zip", action="append", default=[], help="key=path to use a local GTFS zip")
+    args = ap.parse_args()
+    zips = dict(z.split("=", 1) for z in args.zip)
+    total = sum(generate(k, AGENCIES[k], zips.get(k)) for k in args.agencies)
+    print(f"total ~{total // 1024} KB")
 
 
 if __name__ == "__main__":

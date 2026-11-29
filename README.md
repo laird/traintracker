@@ -1,6 +1,8 @@
-# traintracker
+# Train Tracker
 
-A small ESP32 display that shows **the next Metro-North train from your
+<img src="docs/logo.svg" alt="Train Tracker logo" width="120" align="right">
+
+A small ESP32 display that shows **the next commuter train from your
 station**. The whole screen changes color with the time left before it
 leaves:
 
@@ -11,100 +13,130 @@ leaves:
 | 16 – 20 | blue | Get ready |
 | more | deeper blue | Relax |
 
+A **yellow ring** means the train is running late, or a bus is replacing it.
+
 The color follows the whole minutes on screen, so the number and the color
 always agree. Both limits can be changed on the setup page.
 
-Built for the **Waveshare ESP32-C3-LCD-0.71** (0.71" round 160×160 screen).
-It also runs on the ESP32 "Cheap Yellow Display" and the LilyGO T-Display.
+**Railroads:**
+
+| Region | Railroad | Lines | Live data |
+|---|---|---|---|
+| NYC | Metro-North | Hudson, Harlem, New Haven, New Canaan, Danbury, Waterbury | ✔ MTA feed |
+| NYC | Long Island Rail Road | all 12 branches | ✔ MTA feed |
+| NYC | NJ Transit | all 11 rail lines | timetable only* |
+| Boston | MBTA Commuter Rail | all 14 lines, including CapeFLYER | ✔ MBTA V3 API |
+
+\*NJ Transit's live data needs a registered developer account. See
+"Adding NJ Transit live data" below.
+
+**Boards:**
+* The default target is the **Waveshare ESP32-C3-LCD-0.71** (0.71" round,
+  160×160).
+* It also runs on the ESP32 "Cheap Yellow Display" and the LilyGO T-Display.
 
 ![Round screen examples](docs/round-screens.png)
 
-*Exact renderings: TFT_eSPI's real fonts and the firmware's layout
-(`tools/mockup/render.py`). The screen is about 18 mm across.*
+![Other railroads](docs/round-railroads.png)
+
+*These are exact renderings, made with TFT_eSPI's real fonts and the
+firmware's layout (`tools/mockup/render.py`). The screen is about 18 mm
+across.*
 
 ### Reading the round screen
 
-* **Top:** the current time, plus the platform **track** once the railroad
-  announces it. The mark to the left is where the data came from:
+* **Top:** the time in New York / Boston, with **EST** or **EDT**. The mark
+  before it shows where the data came from:
   * ● live
   * ○ timetable only
   * × no Wi-Fi
 * **Middle:** whole minutes until the train leaves, or h:mm when it is
   100+ minutes away.
-* **Below:** what to do, then the departure time and the train's last stop.
+* **Below:** what to do, then the departure time. After the time comes one
+  of these:
+  * where the train is going, or
+  * the **track** once it's announced, or
+  * what's wrong (`+5 late`, `BUS`).
+
+  If the destination name doesn't fit beside the time, the line shows just
+  `to <destination>`.
 
 ### Delays and bus substitutions
 
-The live feed gives each train's delay. It also gives the railroad's own
-status at your station: On-Time, Late, Arriving, Departed or Bus.
+Live data gives each train's delay. It also gives the railroad's own status
+at your station: On-Time, Late, Arriving, Departed, Bus (MTA), or All
+aboard and Delayed (MBTA).
 
-* **Delays:** the countdown and its color always use the train's current
-  expected time, so "leave now" stays right. A train 2 or more minutes late
-  gets an **amber ring** around the screen. The bottom line changes to the
-  new time and the delay, such as `9:27 +5 late`. MNR itself calls a train
-  1 minute late "On-Time", so that gets no ring.
-* **Buses:** the same amber ring and `9:22 BUS`.
+* **Delays:** the countdown and its color always use the expected
+  departure time, so "Leave now" stays right. A train 2 or more minutes late
+  gets the **yellow ring**, and the bottom line reads `9:27 +5 late`. The
+  railroads count a train 1 minute late as on time, so it gets no ring.
+* **Buses:** the yellow ring and `9:22 BUS`.
 * **Departed or cancelled:** dropped, and the next train is shown.
-
-The amber ring is deliberately not one of the band colors. It reads as
-"something's off" whatever color the screen is.
 
 ## Setting it up (no computer needed)
 
-1. **Power it on.** With no settings saved, the screen shows a QR code.
-2. **Scan the code labeled SETUP with your phone's camera.** It joins the
-   tracker's own setup Wi-Fi, named `TT-XXX`.
-   * The name is short on purpose: it keeps the QR code to 25×25 modules,
-     which is as big as each module can be on a 0.71" screen.
+![Power-on logo and setup screens](docs/round-setup.png)
+
+1. **Power it on.** The logo shows, then a QR code labeled **SETUP** appears
+   if no settings are saved yet.
+2. **Scan the SETUP code with your phone's camera.** It joins the tracker's
+   own setup Wi-Fi, named `TT-XXX`.
+   * The name is short so the code stays 25×25 modules, as big as each
+     module can be on a 0.71" screen.
    * The password is random each boot.
-   * The bigger screens also print the name and password.
-3. **Fill in the page that opens**, the same way a hotel Wi-Fi login page pops
-   up. If it doesn't open, the screen switches to a second QR code that opens
+3. **Fill in the page that opens.** It pops up like a hotel Wi-Fi login
+   page. If it doesn't, the screen shows a second code that opens
    `http://192.168.4.1/`. Choose:
    * your home Wi-Fi and its password
+   * the **railroad** (New York or Boston)
    * the **line**, or "Any line"
    * the **station**
-   * the **direction**: toward NYC (Grand Central) or away
+   * the **direction**, labeled with where trains actually go, such as
+     "Toward NYC: to Grand Central" or "Away: to Croton-Harmon,
+     Poughkeepsie"
    * the **color limits**: red at or under (10) and green up to (15)
-   * **hide trains under N minutes**: trains you can't make anyway
 4. **Tap Save.** The tracker restarts, joins your Wi-Fi and starts counting
    down.
-
-![Setup and other screens](docs/round-setup.png)
 
 <img src="docs/setup-page.png" alt="The setup page on a phone" width="300">
 
 **To change settings later**, either:
-* from any device on the same Wi-Fi, open **http://traintracker.local/**, or
-  the IP address shown below, or
-* **hold the BOOT button for 2 seconds** to bring back the setup QR code.
+* from a device on the same Wi-Fi, open **http://traintracker.local/**, or
+  the IP address on the info screen, or
+* **hold BOOT for 2 seconds** to bring back the SETUP code.
 
-**Short-press BOOT** to show the station, line, direction and the settings
+**Short-press BOOT** to show the station, line, railroad and the settings
 address for a few seconds.
 
-If the saved Wi-Fi can't be reached for 30 seconds, the setup QR code comes
+If the saved Wi-Fi can't be reached for 30 seconds, the SETUP code comes
 back on its own. While nobody is using it, the tracker retries your Wi-Fi
 every 3 minutes.
 
 ## How it works
 
-* **Live data:** every 30 s the tracker downloads the MTA's public
-  [GTFS-realtime feed](https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/mnr%2Fgtfs-mnr)
-  for Metro-North. No API key is needed. The feed is about 120 KB.
-  `lib/traincore/gtfs_rt.cpp` decodes it as it streams in, without a protobuf
-  library. It keeps trains that stop at your station on your line.
-  * **Direction:** a train counts as "toward NYC" if its next stop is closer
-    to Grand Central. On the Metro-North timetable this matches the official
-    `direction_id` for all 386,461 stop-to-stop hops, including the branch
-    shuttles.
-  * Delays, cancellations, the track and the railroad's status come from
-    the feed's `delay` field and the MTA railroad extension (field 1005).
-* **Timetable fallback:** `lib/traincore/network_data.h` has every
-  departure from all 111 stations, about 520 KB in flash. It is used when
-  Wi-Fi or the feed is down. It also fills in trains beyond the feed's
-  ~6-hour window. It also supplies the station list for the setup page.
-* **Time:** comes from NTP, or from the feed's timestamp. New York time,
-  including daylight saving.
+* **Live data:** fetched every 30 s; no API keys are needed.
+  * **Metro-North and LIRR:** the MTA's GTFS-realtime feeds (60–120 KB).
+    `lib/traincore/gtfs_rt.cpp` decodes them as they stream in, without a
+    protobuf library. It also reads the MTA extension for track and train
+    status.
+  * **MBTA:** the V3 API's predictions for your station only, a few KB of
+    JSON, rather than the 570 KB all-modes feed (`lib/traincore/mbta_v3.cpp`).
+    Without a key the limit is 20 requests per minute; the tracker makes 2.
+* **Direction:** "toward the city" comes from each railroad's own
+  `direction_id`. The generator records, for each station, which stations
+  follow it on inbound trips and which on outbound trips. A live train's
+  next stop then tells which way it is going. This stays correct on lines
+  that curve back toward the city, such as LIRR's Far Rockaway branch and
+  the MBTA Needham and Greenbush lines, where straight-line distance would
+  get it wrong.
+* **Timetables:** `lib/traincore/data/*.h` holds every departure from all
+  548 stations, about 670 KB in flash, at 4 bytes per departure. They are
+  used when live data is down, beyond the live data's horizon, and for NJ
+  Transit. They also fill the setup page's station lists and direction
+  labels.
+* **Time:** comes from NTP, or from the MTA feed's timestamp. Shown as
+  EST/EDT, with daylight saving handled.
 * **Settings:** stored in flash (NVS). They survive power cuts and firmware
   updates.
 
@@ -117,7 +149,7 @@ VS Code extension. Then plug the board into USB-C:
 pio run -e c3round -t upload     # Waveshare ESP32-C3-LCD-0.71 (default)
 pio run -e cyd -t upload         # ESP32-2432S028R "Cheap Yellow Display"
 pio run -e tdisplay -t upload    # LilyGO T-Display
-pio device monitor               # optional: shows each feed fetch and the setup password
+pio device monitor               # optional: shows each fetch
 ```
 
 If the C3 board isn't detected, hold **BOOT**, tap **RESET**, release
@@ -125,7 +157,7 @@ If the C3 board isn't detected, hold **BOOT**, tap **RESET**, release
 
 | Board | Env | Screen | Notes |
 |---|---|---|---|
-| Waveshare ESP32-C3-LCD-0.71 | `c3round` | 0.71" 160×160 round, GC9D01 | Pins from Waveshare's wiki: MOSI 7, SCLK 6, CS 5, DC 4, RST 8. BOOT = GPIO 9. |
+| Waveshare ESP32-C3-LCD-0.71 | `c3round` | 0.71" 160×160 round, GC9D01 | Pins from Waveshare's docs: MOSI 7, SCLK 6, CS 5, DC 4, RST 8. BOOT = GPIO 9. |
 | ESP32-2432S028R (CYD) | `cyd` | 2.8" 320×240 ILI9341 | Onboard RGB LED mirrors the color. |
 | LilyGO T-Display | `tdisplay` | 1.14" 240×135 ST7789 | |
 
@@ -140,39 +172,32 @@ off-screen and pushed at once, so there is no flicker.
 | Option | Default | Meaning |
 |---|---|---|
 | `FETCH_INTERVAL_S` | `30` | Live refresh period |
+| `MBTA_API_KEY` | (none) | Optional free MBTA key, e.g. `-D MBTA_API_KEY=\"...\"` |
 | `WIFI_CONNECT_TIMEOUT_S` | `30` | Open setup if the saved Wi-Fi isn't joined by then |
 | `SETUP_HOLD_MS` | `2000` | BOOT hold time to open setup |
 | `MDNS_NAME` | `traintracker` | `http://<name>.local/` on your network |
 | `GC9D01_MADCTL` | `0x00` | Set `0x08` if red and blue are swapped on the round screen |
 
-## What the feed covers
+## Updating the timetables
 
-The Metro-North feed covers its six lines east of the Hudson:
-* Hudson
-* Harlem
-* New Haven
-* New Canaan
-* Danbury
-* Waterbury
-
-It does not cover Port Jervis or Pascack Valley, which NJ Transit runs for
-Metro-North.
-
-The MTA also publishes **LIRR** and **subway** feeds in the same format,
-also with no key. A version for those needs their GTFS station data and a
-different "toward the city" hub.
-
-## Updating the timetable
-
-Metro-North publishes new timetables a few times a year. The bundled one
-covers **Nov 19 2026 – May 22 2027**. After that date, the fallback guesses
-from the same weekday, and the big screens show `SCHED*`. Live data is
-unaffected. To refresh it:
+Railroads publish new timetables every few weeks to months. The MBTA's
+published file covers only about two weeks ahead. Past each table's last
+date, the tracker repeats the most recent pattern for that weekday. Live
+data is unaffected. To refresh the tables:
 
 ```sh
-python3 tools/gen_schedule.py      # downloads the current GTFS and rewrites network_data.h
+python3 tools/gen_schedule.py            # all four railroads (downloads each GTFS)
+python3 tools/gen_schedule.py mbta       # just one
 pio run -e c3round -t upload
 ```
+
+## Adding NJ Transit live data
+
+NJ Transit publishes GTFS-realtime for rail only to registered developers
+([developer.njtransit.com](https://developer.njtransit.com/)). The decoder
+already handles GTFS-realtime. What's missing is NJ Transit's token login:
+it needs a username and password field on the setup page, plus a request
+for the token. If you register, it's a small addition.
 
 ## Tests
 
@@ -181,24 +206,25 @@ pio test -e native
 ```
 
 These run on your computer, not the board. They cover:
-* the decoder, against synthetic feeds and a captured real feed, for every
-  station and both directions
-* timetable lookups, including trains after midnight and past the end of the
-  timetable
-* other lines, such as Stamford on the New Canaan branch
-* settings-form handling
-* the Wi-Fi QR text
-* the color mapping
+* **Live decoding:**
+  * the GTFS-realtime decoder, against synthetic feeds and real Metro-North
+    and LIRR captures, at every station in both directions
+  * delays, track, status and `direction_id`
+* **MBTA:** parsing real and synthetic V3 API responses.
+* **Timetables:**
+  * one station per railroad, including the curving lines
+  * after midnight, and past the timetable's end
+* **Setup:** settings-form handling and the SETUP QR payload size.
+* **Colors.**
 
 ## Troubleshooting
 
-* **Round screen blank or garbled:** check the serial monitor for errors.
-  The panel init comes from Waveshare's Arduino demo for this board. If their
-  demo works and this doesn't, please open an issue.
+* **Round screen blank or garbled:** the panel init comes from Waveshare's
+  Arduino demo for this board. If their demo works and this doesn't, please
+  open an issue.
 * **Colors look wrong:** on the round screen, set `GC9D01_MADCTL` to `0x08`.
-  On a CYD, try `ILI9341_DRIVER` instead of `ILI9341_2_DRIVER`, or add
-  `-D TFT_INVERSION_ON=1`.
-* **Shows ○ / `SCHED` with Wi-Fi up:** `pio device monitor` prints the HTTP
-  status, or the decode error, for each fetch.
+  On a CYD, try `ILI9341_DRIVER`, or add `-D TFT_INVERSION_ON=1`.
+* **Shows ○ with Wi-Fi up:** `pio device monitor` prints the HTTP status,
+  or the decode error, for each fetch.
 * **Phone didn't open the setup page:** after joining `TT-XXX`, scan the
-  second QR code, or browse to `http://192.168.4.1/`.
+  second code, or browse to `http://192.168.4.1/`.

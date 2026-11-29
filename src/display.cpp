@@ -135,19 +135,56 @@ void drawFit(const char* s, int x, int y, int font, int maxW) {
   g().drawString(buf, x, y, font);
 }
 
-void fmtClock(time_t t, char* out, size_t cap, bool ampm) {
+// "9:22", "9:22 AM", "9:22 EST", "9:22 AM EDT" (New York / Boston time).
+void fmtClock(time_t t, char* out, size_t cap, bool ampm, bool zone = false) {
   struct tm lt;
   localtime_r(&t, &lt);
   int h = lt.tm_hour % 12;
   if (h == 0) h = 12;
-  if (ampm) snprintf(out, cap, "%d:%02d %s", h, lt.tm_min, lt.tm_hour < 12 ? "AM" : "PM");
-  else snprintf(out, cap, "%d:%02d", h, lt.tm_min);
+  char tz[8] = "";
+  if (zone) strftime(tz, sizeof tz, " %Z", &lt);  // EST or EDT, from TZ_INFO
+  if (ampm) snprintf(out, cap, "%d:%02d %s%s", h, lt.tm_min, lt.tm_hour < 12 ? "AM" : "PM", tz);
+  else snprintf(out, cap, "%d:%02d%s", h, lt.tm_min, tz);
 }
 
-const char* termName(const Departure& d, bool shortName) {
-  if (d.term >= numStations()) return "?";
-  StationInfo s = stationAt(d.term);
-  return shortName ? s.shortName : s.name;
+const char* destName(const Departure& d) { return d.dest[0] ? d.dest : "?"; }
+
+// ------------------------------------------------------------- logo
+
+const uint16_t kLogoNavy = 0x08C6;   // #0E1A30
+const uint16_t kLogoRed = 0xD0A2;    // #D21414
+const uint16_t kLogoGreen = 0x05E8;  // #00BE46
+const uint16_t kLogoBlue = 0x137D;   // #146EEB
+const uint16_t kLogoRail = 0x7C96;   // #7F93B5
+const uint16_t kLogoLamp = 0xFE83;   // #FFD21F
+
+// The round "Train Tracker" badge (same design as docs/logo.svg, which is in
+// 160-unit coordinates), centered at (cx, cy) and scaled by s.
+void drawLogo(TFT_eSPI& d, int cx, int cy, float s, uint16_t outside) {
+  auto X = [&](float x) { return cx + (x - 80) * s; };
+  auto Y = [&](float y) { return cy + (y - 80) * s; };
+  d.fillSmoothCircle(cx, cy, (int)(80 * s), kLogoNavy, outside);
+  // Countdown ring. TFT_eSPI arc angles: 0 = 6 o'clock, clockwise.
+  int r = (int)(67 * s), ir = (int)(56 * s);
+  d.drawSmoothArc(cx, cy, r, ir, 40, 140, kLogoRed, kLogoNavy, true);
+  d.drawSmoothArc(cx, cy, r, ir, 155, 245, kLogoGreen, kLogoNavy, true);
+  d.drawSmoothArc(cx, cy, r, ir, 260, 360, kLogoBlue, kLogoNavy, false);
+  d.drawSmoothArc(cx, cy, r, ir, 0, 30, kLogoBlue, kLogoNavy, false);
+  d.fillSmoothCircle((int)X(140.57f), (int)Y(69.32f), (int)(5.5f * s), kLogoBlue, kLogoNavy);  // round ends
+  d.fillSmoothCircle((int)X(49.25f), (int)Y(133.26f), (int)(5.5f * s), kLogoBlue, kLogoNavy);
+  // Train, seen from the front.
+  d.fillSmoothRoundRect((int)X(55), (int)Y(40), (int)(50 * s), (int)(62 * s), (int)(13 * s), TFT_WHITE, kLogoNavy);
+  d.fillSmoothRoundRect((int)X(61), (int)Y(48), (int)(38 * s), (int)(24 * s), (int)(6 * s), kLogoNavy, TFT_WHITE);
+  d.fillSmoothRoundRect((int)X(70), (int)Y(42.5f), (int)(20 * s), (int)(3.5f * s) + 1, (int)(1.75f * s), kLogoNavy,
+                        TFT_WHITE);
+  d.fillSmoothCircle((int)X(66), (int)Y(89), (int)(5 * s), kLogoLamp, TFT_WHITE);
+  d.fillSmoothCircle((int)X(94), (int)Y(89), (int)(5 * s), kLogoLamp, TFT_WHITE);
+  d.fillSmoothRoundRect((int)X(75), (int)Y(86), (int)(10 * s), (int)(6 * s), (int)(2 * s), kLogoNavy, TFT_WHITE);
+  // Track running toward you.
+  d.drawWideLine(X(68), Y(110), X(92), Y(110), 3 * s, kLogoRail, kLogoNavy);
+  d.drawWideLine(X(62), Y(121), X(98), Y(121), 3 * s, kLogoRail, kLogoNavy);
+  d.drawWideLine(X(70), Y(102), X(59), Y(126), 4 * s, TFT_WHITE, kLogoNavy);
+  d.drawWideLine(X(90), Y(102), X(101), Y(126), 4 * s, TFT_WHITE, kLogoNavy);
 }
 
 // ------------------------------------------------------------- QR code
@@ -180,7 +217,7 @@ void drawQr(const char* text, int x, int y, int size) {
 
 // Late (>= 2 min) or replaced by a bus: worth a glance from across the room.
 bool disrupted(const Departure& t) { return t.live && (t.late() || t.bus()); }
-const uint16_t kAmber = 0xFDE0;  // RGB(255, 190, 0): not one of the band colors
+const uint16_t kYellow = 0xFEA0;  // RGB(255, 214, 0): not one of the band colors
 
 // ------------------------------------------------------------- main screen
 
@@ -191,20 +228,18 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   char buf[48], clock[16];
 
   if (disrupted(t)) {
-    // Amber ring, 6 px, around the edge.
-    d.fillScreen(kAmber);
-    d.fillCircle(cx, cx, cx - 7, bg);
+    // Yellow ring, 6 px, around the edge: the train is late (or a bus).
+    d.fillScreen(kYellow);
+    d.fillSmoothCircle(cx, cx, cx - 7, bg, kYellow);
   } else {
     d.fillScreen(bg);
   }
   d.setTextColor(fg, bg);
   d.setTextDatum(MC_DATUM);
 
-  // Clock (and track, once announced), with the data source as a mark to its
-  // left: filled dot = live, ring = timetable, cross = no Wi-Fi.
-  fmtClock(v.now, clock, sizeof clock, false);
-  if (t.live && t.track[0]) snprintf(buf, sizeof buf, "%s  Trk %s", clock, t.track);
-  else snprintf(buf, sizeof buf, "%s", clock);
+  // Clock with EST/EDT, and the data source as a mark to its left:
+  // filled dot = live, ring = timetable, cross = no Wi-Fi.
+  fmtClock(v.now, buf, sizeof buf, false, true);
   d.drawString(buf, cx + 5, 22, 2);
   int mx = cx + 5 - d.textWidth(buf, 2) / 2 - 8, my = 23;
   if (!v.wifiOk) {
@@ -223,12 +258,16 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
 
   drawFit(urgencyShortMessage(whole, v.settings->bands), cx, 118, 4, widthFor(118, 22));
 
-  // Departure time (already the delayed time for live trains) and either the
-  // last stop or what's wrong.
+  // Departure time (already the delayed time for live trains), then what's
+  // wrong, or the track once announced, or where the train goes.
   fmtClock((time_t)t.dep, clock, sizeof clock, false);
   if (t.live && t.bus()) snprintf(buf, sizeof buf, "%s BUS", clock);
   else if (t.live && t.late()) snprintf(buf, sizeof buf, "%s +%d late", clock, t.lateMinutes());
-  else snprintf(buf, sizeof buf, "%s %s", clock, termName(t, true));
+  else if (t.live && t.track[0]) snprintf(buf, sizeof buf, "%s Trk %s", clock, t.track);
+  else snprintf(buf, sizeof buf, "%s %s", clock, destName(t));
+  // A long destination: show it alone (the countdown already says when).
+  if (d.textWidth(buf, 2) > widthFor(138, 14) && !(t.live && (t.bus() || t.late() || t.track[0])))
+    snprintf(buf, sizeof buf, "to %s", destName(t));
   drawFit(buf, cx, 138, 2, widthFor(138, 14));
 }
 
@@ -238,17 +277,15 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   const int W = d.width(), H = d.height();
   const bool small = H < 200;
   char buf[64], t1[16], t2[16];
-  StationInfo here = stationAt(stationIndex(v.settings->query.originStop));
 
   d.fillScreen(bg);
   if (disrupted(t))
-    for (int i = 0; i < 4; i++) d.drawRect(i, i, W - 2 * i, H - 2 * i, kAmber);
+    for (int i = 0; i < 5; i++) d.drawRect(i, i, W - 2 * i, H - 2 * i, kYellow);
   d.setTextColor(fg, bg);
 
   // Header: where and which way, and the time.
-  snprintf(buf, sizeof buf, "%s %s", small ? here.shortName : here.name,
-           v.settings->query.inbound ? "to NYC" : "from NYC");
-  fmtClock(v.now, t1, sizeof t1, true);
+  snprintf(buf, sizeof buf, "%s %s %s", v.stationName, v.settings->query.inbound ? "to" : "from", v.hubName);
+  fmtClock(v.now, t1, sizeof t1, true, true);
   d.setTextDatum(MR_DATUM);
   d.drawString(t1, W - 6, 12, 2);
   d.setTextDatum(ML_DATUM);
@@ -282,11 +319,12 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
 
   // Departure and where the train goes.
   fmtClock((time_t)t.dep, t1, sizeof t1, true);
-  fmtClock((time_t)t.arr, t2, sizeof t2, false);
+  if (t.arr) fmtClock((time_t)t.arr, t2, sizeof t2, false);
+  else t2[0] = 0;
   if (t.live && t.bus()) snprintf(buf, sizeof buf, "Bus replaces the %s train", t1);
   else if (t.live && t.late())
     snprintf(buf, sizeof buf, small ? "Leaves %s, %d min late" : "Leaves %s  -  %d min late", t1, t.lateMinutes());
-  else snprintf(buf, sizeof buf, small ? "Leaves %s, %s %s" : "Leaves %s  -  %s %s", t1, termName(t, small), t2);
+  else snprintf(buf, sizeof buf, small ? "Leaves %s, %s %s" : "Leaves %s  -  %s %s", t1, destName(t), t2);
   drawFit(buf, W / 2, small ? 107 : 194, 2, W - 8);
 
   // Footer: the train after, and where the data came from.
@@ -323,6 +361,25 @@ void displayBegin() {
 #else
   tft.setRotation(1);  // landscape
 #endif
+}
+
+void displayLogo(const char* caption) {
+  TFT_eSPI& d = g();
+  d.fillScreen(TFT_BLACK);
+  int W = d.width(), H = d.height();
+  if (kRound) {
+    drawLogo(d, W / 2, H / 2, W / 160.0f, TFT_BLACK);
+  } else {
+    int size = (H < 200 ? H - 6 : H - 50);
+    drawLogo(d, W / 2, size / 2 + 3, size / 160.0f, TFT_BLACK);
+    if (caption && H >= 200) {
+      d.setTextDatum(MC_DATUM);
+      d.setTextColor(TFT_WHITE, TFT_BLACK);
+      d.drawString(caption, W / 2, H - 22, 4);
+    }
+  }
+  present();
+  setLed({0, 0, 0});
 }
 
 void displayMessage(const char* title, const char* detail) {

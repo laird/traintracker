@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">
+  <title>Train Tracker</title>
+  <!-- Navy disc -->
+  <circle cx="80" cy="80" r="80" fill="#0E1A30"/>
+  <!-- Countdown ring: red (too late), green (leave now), blue (time to spare), clockwise from 7 o'clock -->
+  <g fill="none" stroke-width="11" stroke-linecap="round">
+    <path d="M 40.47 127.11 A 61.5 61.5 0 0 1 40.47 32.89" stroke="#D21414"/>
+    <path d="M 54.01 24.26 A 61.5 61.5 0 0 1 135.74 54.01" stroke="#00BE46"/>
+    <path d="M 140.57 69.32 A 61.5 61.5 0 0 1 49.25 133.26" stroke="#146EEB"/>
+  </g>
+  <!-- Train, seen from the front -->
+  <rect x="55" y="40" width="50" height="62" rx="13" fill="#FFFFFF"/>
+  <rect x="61" y="48" width="38" height="24" rx="6" fill="#0E1A30"/>
+  <rect x="70" y="42.5" width="20" height="3.5" rx="1.75" fill="#0E1A30"/>
+  <circle cx="66" cy="89" r="5" fill="#FFD21F"/>
+  <circle cx="94" cy="89" r="5" fill="#FFD21F"/>
+  <rect x="75" y="86" width="10" height="6" rx="2" fill="#0E1A30"/>
+  <!-- Track running toward you -->
+  <g stroke-linecap="round">
+    <line x1="68" y1="110" x2="92" y2="110" stroke="#7F93B5" stroke-width="3"/>
+    <line x1="62" y1="121" x2="98" y2="121" stroke="#7F93B5" stroke-width="3"/>
+    <line x1="70" y1="102" x2="59" y2="126" stroke="#FFFFFF" stroke-width="4"/>
+    <line x1="90" y1="102" x2="101" y2="126" stroke="#FFFFFF" stroke-width="4"/>
+  </g>
+</svg>

@@ -1,7 +1,8 @@
 #pragma once
 #include "departure.h"
+#include "network.h"
 
-// Live departures from the MTA GTFS-realtime feed.
+// Live departures for the configured station.
 struct LiveData {
   static const int kCap = 12;
   Departure trains[kCap];
@@ -10,7 +11,11 @@ struct LiveData {
   char error[40] = "";   // last failure, "" if the last fetch worked
 };
 
-// Download and decode the feed (blocking, ~1-3 s). On success replaces
-// live.trains. If the clock is not set yet, sets it from the feed and
-// returns false so the caller can fetch again with the right cutoff.
-bool fetchLive(const Query& q, LiveData& live);
+// Does this railroad have live data we can fetch? (NJ Transit's needs a
+// developer account, so it runs on its timetable.)
+bool hasLiveData(const NetData& net);
+
+// Download and decode live data (blocking, ~1-3 s). On success replaces
+// live.trains. If the clock is not set yet and the source has a timestamp,
+// sets the clock and returns false so the caller can fetch again.
+bool fetchLive(const Resolved& q, LiveData& live);

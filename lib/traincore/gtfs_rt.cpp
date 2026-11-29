@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <initializer_list>
+
 #include "network.h"
 
 // Field numbers from gtfs-realtime.proto.
@@ -12,7 +14,7 @@ enum : uint32_t {
   kHeaderTimestamp = 3,
   kEntityTripUpdate = 3,
   kTuTrip = 1, kTuStopTimeUpdate = 2,
-  kTripId = 1, kTripScheduleRel = 4, kTripRouteId = 5,
+  kTripId = 1, kTripScheduleRel = 4, kTripRouteId = 5, kTripDirectionId = 6,
   kStuArrival = 2, kStuDeparture = 3, kStuStopId = 4, kStuScheduleRel = 5,
   kStuMtaRailroad = 1005,  // MTA extension: { 1: track, 2: trainStatus }
   kSteDelay = 1, kSteTime = 2,
@@ -120,16 +122,17 @@ class Reader {
   ByteSource& s_;
 };
 
-const int kMaxStops = 48;  // longest MNR trip has 31 stops
+const int kMaxStops = 64;  // longest trips here have ~40 stops
 
 struct TripState {
-  char tripId[16];
-  uint8_t route;
+  char tripId[40];
+  int8_t line;     // -1 = unknown route
+  int8_t direction;  // GTFS direction_id, -1 = not given
   bool canceled;
   int16_t origin;  // station index we're watching (input)
   int32_t originDelay;
   char originTrack[4];
-  char originStatus[12];
+  char originStatus[16];
   int numStops;
   struct {
     int16_t station;  // index into the station table, -1 if unknown
@@ -156,7 +159,7 @@ bool parseEvent(Reader& r, uint32_t end, int64_t* time, int32_t* delay) {
 
 // MTA railroad extension: track and train status strings. The feed may
 // repeat the extension; the first non-empty value of each wins.
-bool parseMtaRailroad(Reader& r, uint32_t end, char (&track)[4], char (&status)[12]) {
+bool parseMtaRailroad(Reader& r, uint32_t end, char (&track)[4], char (&status)[16]) {
   char tr[sizeof track] = {0}, st[sizeof status] = {0};
   uint32_t f, w;
   while (r.key(end, &f, &w)) {
@@ -171,8 +174,8 @@ bool parseMtaRailroad(Reader& r, uint32_t end, char (&track)[4], char (&status)[
   return !r.error;
 }
 
-bool parseStopTimeUpdate(Reader& r, uint32_t end, TripState* t) {
-  char stopId[16] = {0}, track[4] = {0}, status[12] = {0};
+bool parseStopTimeUpdate(Reader& r, uint32_t end, const NetData& net, TripState* t) {
+  char stopId[24] = {0}, track[4] = {0}, status[16] = {0};
   int64_t arr = 0, dep = 0;
   int32_t arrDelay = 0, depDelay = 0;
   uint64_t rel = 0;
@@ -190,10 +193,8 @@ bool parseStopTimeUpdate(Reader& r, uint32_t end, TripState* t) {
   }
   if (r.error) return false;
   if (rel == kStopSkipped || !(dep || arr) || t->numStops == kMaxStops) return true;
-  char* endp;
-  long id = strtol(stopId, &endp, 10);
   auto& s = t->stops[t->numStops++];
-  s.station = (int16_t)((*stopId && !*endp && id > 0 && id < 65536) ? stationIndex((uint16_t)id) : -1);
+  s.station = (int16_t)stationIndex(net, stopId);
   s.time = dep ? dep : arr;
   s.arrival = arr ? arr : dep;
   if (s.station == t->origin && t->origin >= 0) {
@@ -204,20 +205,23 @@ bool parseStopTimeUpdate(Reader& r, uint32_t end, TripState* t) {
   return true;
 }
 
-bool parseTrip(Reader& r, uint32_t end, TripState* t) {
+bool parseTrip(Reader& r, uint32_t end, const NetData& net, TripState* t) {
   uint32_t f, w;
   while (r.key(end, &f, &w)) {
     bool ok;
+    uint64_t v = 0;
     if (f == kTripId && w == kWireLen) {
       ok = r.string(end, t->tripId, sizeof t->tripId);
     } else if (f == kTripScheduleRel && w == kWireVarint) {
-      uint64_t v;
       ok = r.varint(&v);
       if (v == kTripCanceled) t->canceled = true;
+    } else if (f == kTripDirectionId && w == kWireVarint) {
+      ok = r.varint(&v);
+      t->direction = (int8_t)(v & 1);
     } else if (f == kTripRouteId && w == kWireLen) {
-      char route[8];
+      char route[24];
       ok = r.string(end, route, sizeof route);
-      t->route = (uint8_t)atoi(route);
+      t->line = (int8_t)lineIndex(net, route);
     } else {
       ok = r.skip(w, end);
     }
@@ -226,25 +230,39 @@ bool parseTrip(Reader& r, uint32_t end, TripState* t) {
   return !r.error;
 }
 
-bool parseTripUpdate(Reader& r, uint32_t end, TripState* t) {
+bool parseTripUpdate(Reader& r, uint32_t end, const NetData& net, TripState* t) {
   uint32_t f, w, sub;
   while (r.key(end, &f, &w)) {
     bool ok;
-    if (f == kTuTrip && w == kWireLen) ok = r.length(end, &sub) && parseTrip(r, sub, t);
+    if (f == kTuTrip && w == kWireLen) ok = r.length(end, &sub) && parseTrip(r, sub, net, t);
     else if (f == kTuStopTimeUpdate && w == kWireLen)
-      ok = r.length(end, &sub) && parseStopTimeUpdate(r, sub, t);
+      ok = r.length(end, &sub) && parseStopTimeUpdate(r, sub, net, t);
     else ok = r.skip(w, end);
     if (!ok) return false;
   }
   return !r.error;
 }
 
+// Which way is the trip going at the origin? The feed's direction_id if it
+// has one; else which of the timetable's "comes after on inbound/outbound
+// trips" sets holds the next (then the last) stop; else straight-line distance.
+bool tripInbound(const TripState& t, const NetData& net, int o, int next, int last) {
+  if (t.direction >= 0) return t.direction == net.inboundDirectionId;
+  int origin = t.stops[o].station;
+  for (int i : {next, last}) {
+    int s = t.stops[i].station;
+    bool in = followsOn(net, origin, s, true), out = followsOn(net, origin, s, false);
+    if (in != out) return in;
+  }
+  return net.stations[t.stops[next].station].distHm < net.stations[origin].distHm;
+}
+
 // Does the trip leave the query's station, on its line, in its direction?
-bool matchTrip(const TripState& t, const Query& q, int origin, Departure* d) {
-  if (t.canceled || (q.route && t.route != q.route)) return false;
+bool matchTrip(const TripState& t, const Resolved& q, Departure* d) {
+  if (t.canceled || (q.line >= 0 && t.line != q.line)) return false;
   int o = -1;
   for (int i = 0; i < t.numStops; i++)
-    if (t.stops[i].station == origin) { o = i; break; }
+    if (t.stops[i].station == q.station) { o = i; break; }
   if (o < 0) return false;
   // Next stop = earliest later time (stop order in the feed is not trusted); last stop = latest.
   int next = -1, last = o;
@@ -257,14 +275,14 @@ bool matchTrip(const TripState& t, const Query& q, int origin, Departure* d) {
   if (next < 0) return false;  // the train ends here
   // Already gone, or called off, according to the railroad's own status.
   if (!strcmp(t.originStatus, "Departed") || !strncmp(t.originStatus, "Cancel", 6)) return false;
-  bool inbound = stationAt(t.stops[next].station).distHm < stationAt(origin).distHm;
-  if (inbound != q.inbound) return false;
+  if (tripInbound(t, *q.net, o, next, last) != q.inbound) return false;
   d->dep = t.stops[o].time;
   d->arr = t.stops[last].arrival;
   d->term = (uint8_t)t.stops[last].station;
-  d->route = t.route;
+  d->line = t.line;
   d->live = true;
   memcpy(d->trip, t.tripId, sizeof d->trip);
+  strncpy(d->dest, q.net->stations[d->term].shortName, sizeof d->dest - 1);
   d->delaySec = t.originDelay;
   memcpy(d->track, t.originTrack, sizeof d->track);
   memcpy(d->status, t.originStatus, sizeof d->status);
@@ -294,13 +312,12 @@ bool insertSorted(Departure* list, int* n, int cap, const Departure& d) {
   return true;
 }
 
-GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const Query& q, int64_t notBefore,
+GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const Resolved& q, int64_t notBefore,
                          Departure* out, int* n, int cap) {
   GtfsRtResult res;
-  const int origin = stationIndex(q.originStop);
-  static TripState t;  // ~1.2 KB: keep it off the (small) task stack
   Reader r(src);
   const uint32_t end = length ? length : kUnbounded;
+  static TripState t;  // ~1.7 KB: keep it off the (small) task stack
   uint32_t f, w, sub;
 
   while (r.key(end, &f, &w)) {
@@ -318,14 +335,16 @@ GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const Query& q, int64
       if (!r.length(end, &sub)) break;
       uint32_t ef, ew, tuEnd;
       while (r.key(sub, &ef, &ew)) {
-        if (ef == kEntityTripUpdate && ew == kWireLen) {
+        if (ef == kEntityTripUpdate && ew == kWireLen && q.ok()) {
           if (!r.length(sub, &tuEnd)) break;
           memset(&t, 0, sizeof t);
-          t.origin = (int16_t)origin;
-          if (!parseTripUpdate(r, tuEnd, &t)) break;
+          t.origin = (int16_t)q.station;
+          t.line = -1;
+          t.direction = -1;
+          if (!parseTripUpdate(r, tuEnd, *q.net, &t)) break;
           res.tripsSeen++;
           Departure d;
-          if (origin >= 0 && matchTrip(t, q, origin, &d)) {
+          if (matchTrip(t, q, &d)) {
             res.matched++;
             if (d.dep >= notBefore && !alreadyListed(out, *n, d.trip)) insertSorted(out, n, cap, d);
           }

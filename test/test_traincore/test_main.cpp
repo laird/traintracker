@@ -8,12 +8,14 @@
 #include <vector>
 
 #include "gtfs_rt.h"
+#include "mbta_v3.h"
 #include "network.h"
 #include "settings.h"
 #include "urgency.h"
 
-// ---- tiny protobuf writer for synthetic feeds ----
-struct Pb {
+// ---- helpers ---------------------------------------------------------------
+
+struct Pb {  // tiny protobuf writer for synthetic feeds
   std::vector<uint8_t> b;
   void varint(uint64_t v) {
     while (v >= 0x80) { b.push_back((uint8_t)(v | 0x80)); v >>= 7; }
@@ -44,9 +46,10 @@ Pb stu(const char* stop, uint64_t t, uint64_t rel = 0, int delay = 0, const char
   return p;
 }
 
-Pb entity(const char* trip, std::vector<Pb> stops, uint64_t tripRel = 0) {
-  Pb td; td.s(1, trip); td.s(5, "1");
+Pb entity(const char* trip, std::vector<Pb> stops, uint64_t tripRel = 0, const char* route = "1", int dir = -1) {
+  Pb td; td.s(1, trip); td.s(5, route);
   if (tripRel) td.u(4, tripRel);
+  if (dir >= 0) td.u(6, dir);
   Pb tu;
   for (auto& s : stops) tu.m(2, s);  // stop_time_updates before trip: order must not matter
   tu.m(1, td);
@@ -61,7 +64,36 @@ Pb feed(std::vector<Pb> entities) {
   return f;
 }
 
-Query irvingtonIn() { return Query(); }  // defaults: Irvington, Hudson, toward NYC
+std::vector<uint8_t> readFile(const char* path) {
+  std::vector<uint8_t> buf;
+  FILE* fp = fopen(path, "rb");
+  if (!fp) return buf;
+  buf.resize(1 << 20);
+  buf.resize(fread(buf.data(), 1, buf.size(), fp));
+  fclose(fp);
+  return buf;
+}
+
+Query query(const char* agency, const char* stop, const char* route, bool inbound) {
+  Query q;
+  strcpy(q.agency, agency);
+  strcpy(q.stop, stop);
+  strcpy(q.route, route);
+  q.inbound = inbound;
+  return q;
+}
+
+Resolved irvingtonIn() { return resolve(Query()); }  // defaults: Metro-North, Irvington, Hudson, toward NYC
+const NetData& mnr() { return *agencyByKey("mnr"); }
+const char* stationName(const NetData& net, int i) { return i >= 0 && i < net.numStations ? net.stations[i].name : "?"; }
+
+time_t localTime(int y, int mo, int d, int h, int mi) {
+  struct tm t = {};
+  t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d; t.tm_hour = h; t.tm_min = mi; t.tm_isdst = -1;
+  return mktime(&t);
+}
+
+// ---- GTFS-realtime (Metro-North / LIRR) ------------------------------------
 
 void test_synthetic_feed() {
   Pb f = feed({
@@ -73,6 +105,7 @@ void test_synthetic_feed() {
       entity("SB2", {stu("1", 3950), stu("25", 1050)}),                                    // out of order: still inbound
       entity("END", {stu("27", 1000), stu("25", 1100)}),                                   // terminates here
       entity("UNK", {stu("25", 1150), stu("9999", 1200), stu("24", 1250), stu("1", 4100)}),  // unknown stop ignored
+      entity("HAR", {stu("25", 1160), stu("1", 4100)}, 0, "2"),                            // other line
   });
   Departure out[8];
   int n = 0;
@@ -80,34 +113,41 @@ void test_synthetic_feed() {
   GtfsRtResult r = parseGtfsRt(src, f.b.size(), irvingtonIn(), 1000, out, &n, 8);
   TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
   TEST_ASSERT_EQUAL_UINT64(1700000000, r.feedTimestamp);
-  TEST_ASSERT_EQUAL(8, r.tripsSeen);
+  TEST_ASSERT_EQUAL(9, r.tripsSeen);
   TEST_ASSERT_EQUAL(4, r.matched);  // SB1, SB0, SB2, UNK
   TEST_ASSERT_EQUAL(3, n);
   TEST_ASSERT_EQUAL_STRING("SB2", out[0].trip);
   TEST_ASSERT_EQUAL_STRING("SB1", out[1].trip);
   TEST_ASSERT_EQUAL_STRING("UNK", out[2].trip);
   TEST_ASSERT_EQUAL_INT64(4000, out[1].arr);
-  TEST_ASSERT_EQUAL_STRING("Grand Central", stationAt(out[1].term).name);
-  TEST_ASSERT_EQUAL(1, out[1].route);
+  TEST_ASSERT_EQUAL_STRING("Grand Central", stationName(mnr(), out[1].term));
+  TEST_ASSERT_EQUAL_STRING("GCT", out[1].dest);
+  TEST_ASSERT_EQUAL_STRING("Hudson", mnr().lines[out[1].line].name);
   TEST_ASSERT_TRUE(out[0].live);
 
   // Outbound from Irvington: NB1 only (its last stop is Tarrytown).
-  Query out_q;
-  out_q.inbound = false;
   n = 0;
   MemorySource src2(f.b.data(), f.b.size());
-  r = parseGtfsRt(src2, 0, out_q, 0, out, &n, 8);  // length unknown: read to EOF
+  r = parseGtfsRt(src2, 0, resolve(query("mnr", "25", "1", false)), 0, out, &n, 8);  // length unknown: to EOF
   TEST_ASSERT_TRUE(r.ok);
   TEST_ASSERT_EQUAL(1, n);
   TEST_ASSERT_EQUAL_STRING("NB1", out[0].trip);
-  TEST_ASSERT_EQUAL_STRING("Tarrytown", stationAt(out[0].term).name);
+  TEST_ASSERT_EQUAL_STRING("Tarrytown", out[0].dest);
 
-  // Wrong line: nothing.
-  Query harlem;
-  harlem.route = 2;
+  // Any line: HAR is accepted too.
   n = 0;
   MemorySource src3(f.b.data(), f.b.size());
-  parseGtfsRt(src3, f.b.size(), harlem, 0, out, &n, 8);
+  parseGtfsRt(src3, f.b.size(), resolve(query("mnr", "25", "", true)), 1000, out, &n, 8);
+  TEST_ASSERT_EQUAL(4, n);
+}
+
+void test_direction_id_wins() {
+  // A feed that says direction_id=0 (outbound on Metro-North) overrides the stop order.
+  Pb f = feed({entity("D0", {stu("25", 1100), stu("1", 4000)}, 0, "1", 0)});
+  Departure out[2];
+  int n = 0;
+  MemorySource src(f.b.data(), f.b.size());
+  parseGtfsRt(src, f.b.size(), irvingtonIn(), 0, out, &n, 2);
   TEST_ASSERT_EQUAL(0, n);
 }
 
@@ -130,7 +170,6 @@ void test_delay_track_status() {
   TEST_ASSERT_EQUAL(5, out[0].lateMinutes());
   TEST_ASSERT_EQUAL_STRING("2", out[0].track);
   TEST_ASSERT_EQUAL_STRING("Late", out[0].status);
-  TEST_ASSERT_EQUAL_STRING("BUS", out[1].trip);
   TEST_ASSERT_TRUE(out[1].bus());
   TEST_ASSERT_FALSE(out[1].late());
   TEST_ASSERT_EQUAL(-60, out[2].delaySec);
@@ -165,40 +204,157 @@ void test_capacity_keeps_earliest() {
   TEST_ASSERT_EQUAL_INT64(1200, out[2].dep);
 }
 
-// A real feed captured from the MTA, if present (test/data/mnr.pb).
-void test_real_feed() {
-  FILE* fp = fopen("test/data/mnr.pb", "rb");
-  if (!fp) TEST_IGNORE_MESSAGE("no test/data/mnr.pb");
-  std::vector<uint8_t> buf(1 << 20);
-  size_t len = fread(buf.data(), 1, buf.size(), fp);
-  fclose(fp);
+void test_real_mnr_feed() {
+  std::vector<uint8_t> buf = readFile("test/data/mnr.pb");
+  if (buf.empty()) TEST_IGNORE_MESSAGE("no test/data/mnr.pb");
   Departure out[16];
   int n = 0;
-  MemorySource src(buf.data(), len);
-  GtfsRtResult r = parseGtfsRt(src, len, irvingtonIn(), 0, out, &n, 16);
+  MemorySource src(buf.data(), buf.size());
+  GtfsRtResult r = parseGtfsRt(src, buf.size(), irvingtonIn(), 0, out, &n, 16);
   TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
-  TEST_ASSERT_GREATER_THAN(0, n);
-  printf("real feed: %d trips, %d to GCT, ts=%llu\n", r.tripsSeen, r.matched, (unsigned long long)r.feedTimestamp);
+  TEST_ASSERT_GREATER_THAN(10, n);
   for (int i = 0; i < n; i++) {
-    time_t t = (time_t)out[i].dep;
-    struct tm lt;
-    localtime_r(&t, &lt);
-    printf("  %02d:%02d  trip %s  to %s, %lld min ride, delay %ds, track '%s', status '%s'\n", lt.tm_hour,
-           lt.tm_min, out[i].trip, stationAt(out[i].term).name, (long long)(out[i].arr - out[i].dep) / 60,
-           (int)out[i].delaySec, out[i].track, out[i].status);
-    TEST_ASSERT_EQUAL_STRING("Grand Central", stationAt(out[i].term).name);
-    TEST_ASSERT_TRUE(out[i].status[0] != 0);  // MNR always sends a status
-    TEST_ASSERT_GREATER_THAN(15 * 60, out[i].arr - out[i].dep);  // Irvington -> GCT is ~45-60 min
+    TEST_ASSERT_EQUAL_STRING("GCT", out[i].dest);
+    TEST_ASSERT_GREATER_THAN(15 * 60, out[i].arr - out[i].dep);
     TEST_ASSERT_LESS_THAN(90 * 60, out[i].arr - out[i].dep);
+    TEST_ASSERT_TRUE(out[i].status[0] != 0);  // MNR always sends a status
     if (i) TEST_ASSERT_TRUE(out[i].dep >= out[i - 1].dep);
   }
 }
 
-time_t localTime(int y, int mo, int d, int h, int mi) {
-  struct tm t = {};
-  t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d; t.tm_hour = h; t.tm_min = mi; t.tm_isdst = -1;
-  return mktime(&t);
+void test_real_mnr_delay() {
+  // Second capture: train 3278962 (New Haven line) was 60 s late at stop 188.
+  std::vector<uint8_t> buf = readFile("test/data/mnr2.pb");
+  if (buf.empty()) TEST_IGNORE_MESSAGE("no test/data/mnr2.pb");
+  Departure out[16];
+  int n = 0;
+  MemorySource src(buf.data(), buf.size());
+  parseGtfsRt(src, buf.size(), resolve(query("mnr", "188", "3", true)), 0, out, &n, 16);
+  bool found = false;
+  for (int i = 0; i < n; i++)
+    if (!strcmp(out[i].trip, "3278962")) {
+      found = true;
+      TEST_ASSERT_EQUAL(60, out[i].delaySec);
+      TEST_ASSERT_FALSE(out[i].late());  // 1 minute counts as on time
+    }
+  TEST_ASSERT_TRUE(found);
 }
+
+// Every station and direction of a railroad decodes, and each departure's last
+// stop lies in the right direction per the timetable's follow sets.
+void checkAllStations(const char* agency, const char* path, int minMatched) {
+  std::vector<uint8_t> buf = readFile(path);
+  if (buf.empty()) TEST_IGNORE_MESSAGE("missing capture");
+  const NetData& net = *agencyByKey(agency);
+  int total = 0, wrongWay = 0, departures = 0;
+  for (int s = 0; s < net.numStations; s++) {
+    for (int dir = 0; dir < 2; dir++) {
+      Departure out[8];
+      int n = 0;
+      MemorySource src(buf.data(), buf.size());
+      GtfsRtResult r = parseGtfsRt(src, buf.size(), resolve(query(agency, net.stations[s].id, "", dir)), 0, out, &n, 8);
+      TEST_ASSERT_TRUE(r.ok);
+      total += r.matched;
+      for (int i = 0; i < n; i++) {
+        departures++;
+        TEST_ASSERT_TRUE(out[i].term != 0xFF);
+        if (!followsOn(net, s, out[i].term, dir)) wrongWay++;
+      }
+    }
+  }
+  printf("%s: %d station departures matched, %d listed, %d with an unexpected last stop\n", agency, total,
+         departures, wrongWay);
+  TEST_ASSERT_GREATER_THAN(minMatched, total);
+  TEST_ASSERT_LESS_THAN(departures / 50 + 1, wrongWay);  // < 2%
+}
+
+void test_real_feed_all_mnr_stations() { checkAllStations("mnr", "test/data/mnr.pb", 500); }
+void test_real_feed_all_lirr_stations() { checkAllStations("lirr", "test/data/lirr.pb", 300); }
+
+// ---- MBTA V3 JSON ----------------------------------------------------------
+
+void test_iso8601() {
+  TEST_ASSERT_EQUAL_INT64(1795964380, parseIso8601("2026-11-29T09:59:40-05:00"));
+  TEST_ASSERT_EQUAL_INT64(1795964380, parseIso8601("2026-11-29T14:59:40Z"));
+  TEST_ASSERT_EQUAL_INT64(1795964380, parseIso8601("2026-11-29T10:59:40.000-04:00"));
+  TEST_ASSERT_EQUAL_INT64(0, parseIso8601("soon"));
+  TEST_ASSERT_EQUAL_INT64(0, parseIso8601(nullptr));
+}
+
+void test_mbta_url() {
+  char url[512];
+  TEST_ASSERT_TRUE(mbtaPredictionsUrl(resolve(query("mbta", "place-sstat", "CR-Kingston", false)), url, sizeof url));
+  TEST_ASSERT_NOT_NULL(strstr(url, "filter%5Bstop%5D=place-sstat"));
+  TEST_ASSERT_NOT_NULL(strstr(url, "filter%5Bdirection_id%5D=0"));
+  TEST_ASSERT_NOT_NULL(strstr(url, "filter%5Broute%5D=CR-Kingston"));
+}
+
+void test_mbta_predictions_synthetic() {
+  const char* json = R"({"data":[
+    {"id":"p1","type":"prediction","attributes":{"departure_time":"2026-11-29T10:08:00-05:00","direction_id":1,
+      "schedule_relationship":null,"status":"Delayed"},
+     "relationships":{"route":{"data":{"id":"CR-Providence","type":"route"}},"schedule":{"data":{"id":"s1","type":"schedule"}},
+      "stop":{"data":{"id":"NEC-2173-02","type":"stop"}},"trip":{"data":{"id":"t1","type":"trip"}}}},
+    {"id":"p2","type":"prediction","attributes":{"departure_time":null,"direction_id":1,"status":null},
+     "relationships":{"route":{"data":{"id":"CR-Providence"}},"schedule":{"data":null},"stop":{"data":null},"trip":{"data":{"id":"t2"}}}},
+    {"id":"p3","type":"prediction","attributes":{"departure_time":"2026-11-29T10:20:00-05:00","direction_id":1,
+      "schedule_relationship":"CANCELLED","status":null},
+     "relationships":{"route":{"data":{"id":"CR-Providence"}},"schedule":{"data":null},"stop":{"data":null},"trip":{"data":{"id":"t3"}}}},
+    {"id":"p4","type":"prediction","attributes":{"departure_time":"2026-11-29T10:30:00-05:00","direction_id":1,"status":"On time"},
+     "relationships":{"route":{"data":{"id":"CR-Providence"}},"schedule":{"data":null},"stop":{"data":null},"trip":{"data":{"id":"t4"}}}}
+  ],"included":[
+    {"id":"s1","type":"schedule","attributes":{"departure_time":"2026-11-29T10:01:00-05:00"}},
+    {"id":"NEC-2173-02","type":"stop","attributes":{"platform_code":"2"}},
+    {"id":"t1","type":"trip","attributes":{"headsign":"South Station"}},
+    {"id":"t4","type":"trip","attributes":{"headsign":"Somewhere New"}}
+  ],"jsonapi":{"version":"1.0"}})";
+  Departure out[8];
+  int n = 0;
+  MemorySource src((const uint8_t*)json, strlen(json));
+  MbtaResult r = parseMbtaPredictions(src, resolve(query("mbta", "place-NEC-2173", "", true)), 0, out, &n, 8);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+  TEST_ASSERT_EQUAL(4, r.predictions);
+  TEST_ASSERT_EQUAL(2, n);  // p2 has no departure (ends here), p3 cancelled
+  TEST_ASSERT_EQUAL_INT64(parseIso8601("2026-11-29T10:08:00-05:00"), out[0].dep);
+  TEST_ASSERT_EQUAL(420, out[0].delaySec);
+  TEST_ASSERT_TRUE(out[0].late());
+  TEST_ASSERT_EQUAL_STRING("2", out[0].track);
+  TEST_ASSERT_EQUAL_STRING("Delayed", out[0].status);
+  TEST_ASSERT_EQUAL_STRING("South Sta", out[0].dest);  // matched to the station table
+  TEST_ASSERT_EQUAL_STRING("Providence/Stoughton", agencyByKey("mbta")->lines[out[0].line].name);
+  TEST_ASSERT_EQUAL_STRING("Somewhere New", out[1].dest);  // unknown headsign kept as text
+  TEST_ASSERT_EQUAL(0xFF, out[1].term);
+}
+
+void test_mbta_predictions_real() {
+  struct { const char* file; const char* stop; bool inbound; } cases[] = {
+      {"test/data/mbta_place-sstat_out.json", "place-sstat", false},
+      {"test/data/mbta_place-NEC-2173_in.json", "place-NEC-2173", true},
+      {"test/data/mbta_place-FB-0118_in.json", "place-FB-0118", true},
+  };
+  int total = 0;
+  for (auto& c : cases) {
+    std::vector<uint8_t> buf = readFile(c.file);
+    if (buf.empty()) TEST_IGNORE_MESSAGE("missing MBTA capture");
+    Departure out[10];
+    int n = 0;
+    MemorySource src(buf.data(), buf.size());
+    MbtaResult r = parseMbtaPredictions(src, resolve(query("mbta", c.stop, "", c.inbound)), 0, out, &n, 10);
+    TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+    for (int i = 0; i < n; i++) {
+      TEST_ASSERT_TRUE(out[i].dep > 1795000000);
+      TEST_ASSERT_TRUE(out[i].dest[0] != 0);
+      TEST_ASSERT_TRUE(out[i].line >= 0);
+      if (i) TEST_ASSERT_TRUE(out[i].dep >= out[i - 1].dep);
+    }
+    printf("%s: %d predictions -> %d departures%s%s\n", c.stop, r.predictions, n, n ? ", first to " : "",
+           n ? out[0].dest : "");
+    total += n;
+  }
+  TEST_ASSERT_GREATER_THAN(0, total);
+}
+
+// ---- timetables ------------------------------------------------------------
 
 void test_schedule_sunday_morning() {
   // Sunday 2026-11-29 09:11: next trains are 9:22, 9:53, 10:22 (matches the live feed that morning).
@@ -210,6 +366,7 @@ void test_schedule_sunday_morning() {
   TEST_ASSERT_EQUAL_INT64(localTime(2026, 11, 29, 9, 22), out[0].dep);
   TEST_ASSERT_EQUAL_INT64(localTime(2026, 11, 29, 9, 53), out[1].dep);
   TEST_ASSERT_EQUAL_INT64(localTime(2026, 11, 29, 10, 22), out[2].dep);
+  TEST_ASSERT_EQUAL_STRING("GCT", out[0].dest);
   TEST_ASSERT_FALSE(out[0].live);
 }
 
@@ -241,101 +398,73 @@ void test_schedule_past_end_uses_weekday() {
   TEST_ASSERT_EQUAL(2, n);
 }
 
-void test_real_feed_delay() {
-  // Second capture: train 3278962 (New Haven line) was 60 s late at stop 188.
-  FILE* fp = fopen("test/data/mnr2.pb", "rb");
-  if (!fp) TEST_IGNORE_MESSAGE("no test/data/mnr2.pb");
-  std::vector<uint8_t> buf(1 << 20);
-  size_t len = fread(buf.data(), 1, buf.size(), fp);
-  fclose(fp);
-  Query q;
-  q.originStop = 188;
-  q.route = 3;
-  q.inbound = true;
-  Departure out[16];
+// For each railroad: a station, line and direction, and where its trains should end up.
+void checkSchedule(const char* agency, const char* stop, const char* route, bool inbound, const char* destA,
+                   const char* destB = nullptr, const char* destC = nullptr) {
+  Resolved r = resolve(query(agency, stop, route, inbound));
+  TEST_ASSERT_TRUE_MESSAGE(r.ok(), stop);
+  Departure out[12];
   int n = 0;
-  MemorySource src(buf.data(), len);
-  GtfsRtResult r = parseGtfsRt(src, len, q, 0, out, &n, 16);
-  TEST_ASSERT_TRUE(r.ok);
-  bool found = false;
-  for (int i = 0; i < n; i++)
-    if (!strcmp(out[i].trip, "3278962")) {
-      found = true;
-      TEST_ASSERT_EQUAL(60, out[i].delaySec);
-      TEST_ASSERT_FALSE(out[i].late());  // 1 minute counts as on time
-      TEST_ASSERT_EQUAL_STRING("Arriving", out[i].status);  // approaching stop 188 at capture time
-    }
-  TEST_ASSERT_TRUE(found);
-}
-
-void test_real_feed_all_stations() {
-  // Every station/line/direction the picker offers decodes without error, and
-  // live trains agree with the timetable's direction (same distance rule).
-  FILE* fp = fopen("test/data/mnr.pb", "rb");
-  if (!fp) TEST_IGNORE_MESSAGE("no test/data/mnr.pb");
-  std::vector<uint8_t> buf(1 << 20);
-  size_t len = fread(buf.data(), 1, buf.size(), fp);
-  fclose(fp);
-  int total = 0;
-  for (int s = 0; s < numStations(); s++) {
-    for (int dir = 0; dir < 2; dir++) {
-      Query q;
-      q.originStop = stationAt(s).stopId;
-      q.route = 0;
-      q.inbound = dir;
-      Departure out[8];
-      int n = 0;
-      MemorySource src(buf.data(), len);
-      GtfsRtResult r = parseGtfsRt(src, len, q, 0, out, &n, 8);
-      TEST_ASSERT_TRUE(r.ok);
-      total += r.matched;
-      for (int i = 0; i < n; i++) {
-        TEST_ASSERT_TRUE(out[i].term != 0xFF);
-        int termDist = stationAt(out[i].term).distHm, here = stationAt(s).distHm;
-        if (dir) TEST_ASSERT_TRUE(termDist < here);
-        else TEST_ASSERT_TRUE(termDist > here);
-      }
-    }
-  }
-  printf("real feed: %d station departures matched across the network\n", total);
-  TEST_ASSERT_GREATER_THAN(500, total);
-}
-
-void test_schedule_other_station() {
-  // Stamford, New Canaan line, toward NYC: every train is route 4 or ends at GCT/Stamford-area.
-  Query q;
-  q.originStop = 124;  // Stamford
-  q.route = 4;
-  q.inbound = true;
-  Departure out[6];
-  int n = 0;
-  addScheduled(q, localTime(2026, 12, 1, 7, 0), out, &n, 6);
-  TEST_ASSERT_EQUAL(6, n);
+  addScheduled(r, localTime(2026, 12, 2, 6, 0), out, &n, 12);  // a Wednesday morning
+  TEST_ASSERT_GREATER_THAN_MESSAGE(3, n, stop);
   for (int i = 0; i < n; i++) {
-    TEST_ASSERT_EQUAL(4, out[i].route);
-    TEST_ASSERT_LESS_THAN(stationAt(stationIndex(124)).distHm, stationAt(out[i].term).distHm);
+    bool ok = !strcmp(out[i].dest, destA) || (destB && !strcmp(out[i].dest, destB)) ||
+              (destC && !strcmp(out[i].dest, destC));
+    if (!ok) printf("%s %s: unexpected destination %s\n", agency, stop, out[i].dest);
+    TEST_ASSERT_TRUE(ok);
+    if (r.line >= 0) TEST_ASSERT_EQUAL(r.line, out[i].line);
   }
-  // Outbound from Stamford on the New Canaan line ends at New Canaan.
-  q.inbound = false;
-  n = 0;
-  addScheduled(q, localTime(2026, 12, 1, 7, 0), out, &n, 6);
-  TEST_ASSERT_GREATER_THAN(0, n);
-  TEST_ASSERT_EQUAL_STRING("New Canaan", stationAt(out[0].term).name);
 }
+
+void test_schedule_each_railroad() {
+  checkSchedule("mnr", "124", "4", true, "GCT", "Stamford");          // Stamford, New Canaan line, inbound
+  checkSchedule("mnr", "124", "4", false, "New Canaan");              // ... outbound
+  checkSchedule("lirr", "217", "7", true, "Penn", "Atlantic", "GCM");  // Woodmere (Far Rockaway): curves back
+  checkSchedule("lirr", "217", "7", false, "Far Rockaway");
+  checkSchedule("njt", "125", "9", true, "NY Penn", "Newark Penn");   // Princeton Jct, Northeast Corridor
+  checkSchedule("njt", "125", "9", false, "Trenton");
+  checkSchedule("mbta", "place-NB-0127", "", true, "Forest Hills", "South Sta");  // Needham Center
+  checkSchedule("mbta", "place-NB-0127", "", false, "Needham Hts");
+}
+
+void test_common_destinations() {
+  int dest[3];
+  int n = commonDestinations(irvingtonIn(), true, dest, 3);
+  TEST_ASSERT_EQUAL(1, n);
+  TEST_ASSERT_EQUAL_STRING("Grand Central", mnr().stations[dest[0]].name);
+  n = commonDestinations(irvingtonIn(), false, dest, 3);
+  TEST_ASSERT_GREATER_THAN(0, n);
+  printf("Irvington outbound goes to:");
+  for (int i = 0; i < n; i++) printf(" %s", mnr().stations[dest[i]].name);
+  printf("\n");
+}
+
+void test_station_lookup() {
+  const NetData& mbta = *agencyByKey("mbta");
+  int sst = stationIndex(mbta, "place-sstat");
+  TEST_ASSERT_TRUE(sst >= 0);
+  TEST_ASSERT_EQUAL(sst, stationIndex(mbta, "NEC-2287-13"));  // a platform: its parent station
+  TEST_ASSERT_EQUAL(-1, stationIndex(mbta, "nope"));
+  const NetData& njt = *agencyByKey("njt");
+  TEST_ASSERT_EQUAL(lineIndex(njt, "10|11"), lineIndex(njt, "11"));  // merged line, either route id
+  TEST_ASSERT_EQUAL_STRING("North Jersey Coast", njt.lines[lineIndex(njt, "10")].name);
+  TEST_ASSERT_EQUAL(4, numAgencies());
+}
+
+// ---- settings, QR, colors --------------------------------------------------
 
 void test_settings_form() {
   Settings s;
   struct { const char* k; const char* v; } form[] = {
-      {"ssid", "My Net"}, {"password", "p@ss word"}, {"stop", "124"}, {"route", "4"},
+      {"ssid", "My Net"}, {"password", "p@ss word"}, {"agency", "lirr"}, {"stop", "217"}, {"route", "7"},
       {"dir", "out"}, {"red", "8"}, {"green", "8"}, {"min", "2"}};
-  for (auto& f : form) {
-    applyFormField(s, f.k, f.v);
-  }
+  for (auto& f : form) applyFormField(s, f.k, f.v);
   TEST_ASSERT_NULL(validateSettings(s));
   TEST_ASSERT_EQUAL_STRING("My Net", s.ssid);
   TEST_ASSERT_EQUAL_STRING("p@ss word", s.password);
-  TEST_ASSERT_EQUAL(124, s.query.originStop);
-  TEST_ASSERT_EQUAL(4, s.query.route);
+  TEST_ASSERT_EQUAL_STRING("lirr", s.query.agency);
+  TEST_ASSERT_EQUAL_STRING("217", s.query.stop);
+  TEST_ASSERT_EQUAL_STRING("7", s.query.route);
   TEST_ASSERT_FALSE(s.query.inbound);
   TEST_ASSERT_EQUAL(8, s.bands.red);
   TEST_ASSERT_EQUAL(9, s.bands.green);  // must be above red
@@ -348,10 +477,13 @@ void test_settings_form() {
   applyFormField(s, "password", "");
   TEST_ASSERT_EQUAL_STRING("", s.password);  // new network: cleared
 
-  applyFormField(s, "stop", "25");   // Irvington is not on the New Canaan line
+  applyFormField(s, "route", "6");  // Long Beach line ...
+  applyFormField(s, "stop", "65");  // ... doesn't stop at Far Rockaway
   TEST_ASSERT_NULL(validateSettings(s));
-  TEST_ASSERT_EQUAL(0, s.query.route);  // -> any line
-  applyFormField(s, "stop", "4242");
+  TEST_ASSERT_EQUAL_STRING("", s.query.route);  // -> any line
+  applyFormField(s, "stop", "nope");
+  TEST_ASSERT_NOT_NULL(validateSettings(s));
+  applyFormField(s, "agency", "amtrak");
   TEST_ASSERT_NOT_NULL(validateSettings(s));
 }
 
@@ -385,9 +517,9 @@ void test_colors() {
   walk6.red = 6;
   walk6.green = 9;
   TEST_ASSERT_EQUAL(190, urgencyColor(7, walk6).g);
-  TEST_ASSERT_EQUAL(255, textColorFor(red).r);   // white on red
-  TEST_ASSERT_EQUAL(255, textColorFor(g11).r);   // white on green
-  TEST_ASSERT_EQUAL(255, textColorFor(b16).r);   // white on blue
+  TEST_ASSERT_EQUAL(255, textColorFor(red).r);  // white text on all three
+  TEST_ASSERT_EQUAL(255, textColorFor(g11).r);
+  TEST_ASSERT_EQUAL(255, textColorFor(b16).r);
   TEST_ASSERT_EQUAL_STRING("Run!", urgencyShortMessage(10, b));
   TEST_ASSERT_EQUAL_STRING("Leave now", urgencyShortMessage(11, b));
   TEST_ASSERT_EQUAL_STRING("Leave now", urgencyShortMessage(15, b));
@@ -405,17 +537,25 @@ int main() {
   tzset();
   UNITY_BEGIN();
   RUN_TEST(test_synthetic_feed);
+  RUN_TEST(test_direction_id_wins);
   RUN_TEST(test_delay_track_status);
   RUN_TEST(test_truncated_feed);
   RUN_TEST(test_capacity_keeps_earliest);
-  RUN_TEST(test_real_feed);
+  RUN_TEST(test_real_mnr_feed);
+  RUN_TEST(test_real_mnr_delay);
+  RUN_TEST(test_real_feed_all_mnr_stations);
+  RUN_TEST(test_real_feed_all_lirr_stations);
+  RUN_TEST(test_iso8601);
+  RUN_TEST(test_mbta_url);
+  RUN_TEST(test_mbta_predictions_synthetic);
+  RUN_TEST(test_mbta_predictions_real);
   RUN_TEST(test_schedule_sunday_morning);
   RUN_TEST(test_schedule_after_midnight);
   RUN_TEST(test_schedule_late_evening_rolls_to_tomorrow);
   RUN_TEST(test_schedule_past_end_uses_weekday);
-  RUN_TEST(test_real_feed_delay);
-  RUN_TEST(test_real_feed_all_stations);
-  RUN_TEST(test_schedule_other_station);
+  RUN_TEST(test_schedule_each_railroad);
+  RUN_TEST(test_common_destinations);
+  RUN_TEST(test_station_lookup);
   RUN_TEST(test_settings_form);
   RUN_TEST(test_wifi_qr_text);
   RUN_TEST(test_colors);

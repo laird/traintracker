@@ -3,7 +3,7 @@
 same layout numbers as src/display.cpp. Needs Pillow and qrcode, and a
 PlatformIO build first (for the TFT_eSPI sources):
 
-    pio run -e c3round && python3 tools/mockup/render.py docs/round-screens.png
+    pio run -e c3round && python3 tools/mockup/render.py docs [logo-160px.png]
 """
 import math
 import pathlib
@@ -63,26 +63,26 @@ def draw_fit(img, s, x, y, font, max_w, color, datum="MC"):
     FONTS.draw(img, s, x, y, font, color, datum)
 
 
-AMBER = (255, 190, 0)
+YELLOW = (255, 214, 0)
 
 
 def alert_ring(img):
-    """Solid amber ring, 6 px, at the edge: the train is late or replaced by a bus.
-    Drawn like the firmware: fill the disc amber, then the inner disc in the background."""
+    """Solid yellow ring, 6 px, at the edge: the train is late or replaced by a bus.
+    Drawn like the firmware: fill the disc yellow, then the inner disc in the background."""
     d = ImageDraw.Draw(img)
     bg = img.getpixel((80, 80))
-    d.ellipse((0, 0, 159, 159), fill=rgb565(AMBER))
-    d.ellipse((6, 6, 153, 153), fill=bg)
+    d.ellipse((0, 0, 159, 159), fill=rgb565(YELLOW))
+    d.ellipse((7, 7, 152, 152), fill=bg)
 
 
-def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wifi=True):
+def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wifi=True, zone="EST"):
     bg = rgb565(urgency(minutes))
     fg = text_on(urgency(minutes))
     img = Image.new("RGB", (W, H), bg)
     if bus or late >= 2:
         alert_ring(img)
     d = ImageDraw.Draw(img)
-    top = clock + (f"  Trk {track}" if track else "")
+    top = f"{clock} {zone}"
     FONTS.draw(img, top, 85, 22, 2, fg, "MC")
     mx, my = 85 - FONTS.width(top, 2) // 2 - 8, 23
     if not wifi:
@@ -100,8 +100,12 @@ def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wif
         bottom = f"{dep} BUS"
     elif late >= 2:
         bottom = f"{dep} +{late} late"
+    elif track:
+        bottom = f"{dep} Trk {track}"
     else:
         bottom = f"{dep} {term}"
+        if FONTS.width(bottom, 2) > width_for(138, 14):
+            bottom = f"to {term}"
     draw_fit(img, bottom, 80, 138, 2, width_for(138, 14), fg)
     return img
 
@@ -172,26 +176,37 @@ def sheet(items, out_path, cols=4, scale=2):
     print("wrote", out_path)
 
 
-def main(out_dir):
+def logo(path):
+    """The power-on logo: docs/logo.svg rendered at 160 px (pass a PNG made from it)."""
+    return Image.open(path).convert("RGB").resize((W, H))
+
+
+def main(out_dir, logo_png=None):
     out_dir = pathlib.Path(out_dir)
     sheet([
         (board(8, "9:14", "9:22", "GCT"), "8 min: red\n(10 or less)"),
         (board(13, "9:09", "9:22", "GCT"), "13 min: green\n(11-15: leave now)"),
         (board(19, "9:03", "9:22", "GCT"), "19 min: blue"),
         (board(45, "9:08", "9:53", "GCT"), "45 min: deeper blue"),
-        (board(12, "9:15", "9:27", "", late=5, track="2"), "Running 5 min late\n(countdown uses new time)"),
+        (board(12, "9:15", "9:27", "", late=5), "5 min late: yellow ring\n(countdown uses new time)"),
         (board(9, "9:13", "9:22", "", bus=True), "Bus replacing\nthe train"),
-        (board(26, "9:27", "9:53", "GCT", live=False), "Timetable only\n(live feed down)"),
+        (board(14, "9:08", "9:22", "", track="2"), "Track announced"),
         (board(135, "5:04", "7:19", "GCT", live=False, wifi=False), "Overnight, no Wi-Fi\n(2 h 15 min)"),
     ], out_dir / "round-screens.png")
     sheet([
+        (board(12, "7:41", "7:53", "Penn", zone="EDT"), "LIRR, Woodmere\n(summer: EDT)"),
+        (board(18, "8:02", "8:20", "South Sta"), "MBTA, Needham Center\n(long name: time dropped)"),
+        (board(7, "6:58", "7:05", "NY Penn", live=False), "NJ Transit, Princeton Jct\n(timetable)"),
+        (board(26, "9:27", "9:53", "GCT", live=False), "Metro-North, timetable only\n(live feed down)"),
+    ], out_dir / "round-railroads.png")
+    sheet(([(logo(logo_png), "Power on")] if logo_png else []) + [
         (qr_screen("WIFI:T:WPA;S:TT-A2B;P:3fa2b19c;;"), "Setup 1: scan to join\nthe tracker's Wi-Fi"),
         (qr_screen("http://192.168.4.1/"), "Setup 2: if the page\ndidn't pop up"),
         (message("Connecting", "HomeNet"), "Joining your Wi-Fi"),
-        (info(["Irvington", "Hudson, to NYC", "Settings:", "traintracker.local", "192.168.1.42"]),
+        (info(["Irvington", "Hudson, to NYC", "Metro-North", "traintracker.local", "192.168.1.42"]),
          "Short press BOOT"),
-    ], out_dir / "round-setup.png")
+    ], out_dir / "round-setup.png", cols=5)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else ".")
+    main(sys.argv[1] if len(sys.argv) > 1 else ".", sys.argv[2] if len(sys.argv) > 2 else None)

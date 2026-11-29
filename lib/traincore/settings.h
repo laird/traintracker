@@ -10,7 +10,7 @@
 struct Settings {
   char ssid[33] = "";
   char password[65] = "";
-  Query query;               // station, line, direction (default: Irvington, Hudson, toward NYC)
+  Query query;               // railroad, station, line, direction (default: Metro-North, Irvington, Hudson, toward NYC)
   Bands bands;               // red <= 10 min, green 11-15, blue above
   uint8_t minMinutes = 3;    // hide trains leaving sooner than this
 
@@ -18,7 +18,8 @@ struct Settings {
 };
 
 // Apply one form field (URL-decoded, as WebServer::arg() returns it). Unknown keys are ignored.
-// Field names: ssid, password, stop, route, dir ("in"/"out"), red, green, min.
+// Field names: ssid, password, agency, stop, route ("" = any), dir ("in"/"out"),
+// red, green, min.
 // Send ssid before password: a blank password keeps the saved one only if
 // the network name is unchanged.
 void applyFormField(Settings& s, const char* key, const char* value);

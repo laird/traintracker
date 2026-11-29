@@ -26,6 +26,7 @@ namespace {
 enum class Mode { Connecting, Running, Setup };
 
 Settings gSettings;
+Resolved gQuery;  // gSettings.query looked up in the timetables
 Mode gMode = Mode::Connecting;
 LiveData gLive;
 uint32_t gModeSince = 0;
@@ -97,13 +98,14 @@ void drawSetupScreen() {
 }
 
 void drawInfoScreen() {
-  StationInfo st = stationAt(stationIndex(gSettings.query.originStop));
-  char line[40], ip[40];
-  snprintf(line, sizeof line, "%s, %s", gSettings.query.route ? lineNameForRoute(gSettings.query.route) : "any line",
-           gSettings.query.inbound ? "to NYC" : "from NYC");
+  if (!gQuery.ok()) return;
+  const NetData& net = *gQuery.net;
+  char line[48], ip[40];
+  snprintf(line, sizeof line, "%s, %s %s", gQuery.line >= 0 ? net.lines[gQuery.line].name : "any line",
+           gQuery.inbound ? "to" : "from", net.hubName);
   if (WiFi.status() == WL_CONNECTED) snprintf(ip, sizeof ip, "%s", WiFi.localIP().toString().c_str());
   else snprintf(ip, sizeof ip, "No Wi-Fi");
-  const char* lines[] = {st.name, line, "Settings:", MDNS_NAME ".local", ip};
+  const char* lines[] = {net.stations[gQuery.station].name, line, net.name, MDNS_NAME ".local", ip};
   displayInfo(lines, 5);
 }
 
@@ -133,7 +135,7 @@ void drawRunningScreen() {
     time_t horizon = (time_t)gLive.trains[gLive.count - 1].dep + 60;
     if (horizon > schedFrom) schedFrom = horizon;
   }
-  ScheduleInfo si = addScheduled(gSettings.query, schedFrom, trains, &count, 3);
+  ScheduleInfo si = addScheduled(gQuery, schedFrom, trains, &count, 3);
 
   BoardView v;
   v.trains = trains;
@@ -143,6 +145,10 @@ void drawRunningScreen() {
   v.wifiOk = wifiOk;
   v.now = now;
   v.settings = &gSettings;
+  if (gQuery.ok()) {
+    v.stationName = gQuery.net->stations[gQuery.station].name;
+    v.hubName = gQuery.net->hubName;
+  }
 
   uint32_t key = hashMix(0xB0A2u, (uint32_t)(now / 60));
   key = hashMix(key, count);
@@ -196,7 +202,14 @@ void setup() {
   pinMode(SETUP_BUTTON_PIN, INPUT_PULLUP);
 #endif
   displayBegin();
+  displayLogo("Train Tracker");
+  uint32_t logoShown = millis();
   loadSettings(gSettings);
+  gQuery = resolve(gSettings.query);
+  if (!gQuery.ok()) {  // settings from an older timetable that no longer has the station
+    gSettings.query = Query();
+    gQuery = resolve(gSettings.query);
+  }
   configTzTime(TZ_INFO, "pool.ntp.org", "time.nist.gov");
 
   // Setup network: short name (so its QR code is the small 25x25 kind) and a
@@ -206,6 +219,7 @@ void setup() {
   snprintf(gApSsid, sizeof gApSsid, SETUP_AP_PREFIX "-%03X", ((mac[4] << 8) | mac[5]) & 0xFFF);
   snprintf(gApPassword, sizeof gApPassword, "%08lx", (unsigned long)esp_random());
 
+  while (millis() - logoShown < 1500) delay(10);  // let the logo be seen
   if (gSettings.hasWifi()) startConnecting();
   else startSetup();
 }
@@ -234,11 +248,11 @@ void loop() {
       break;
 
     case Mode::Running:
-      if (WiFi.status() == WL_CONNECTED &&
+      if (WiFi.status() == WL_CONNECTED && gQuery.ok() && hasLiveData(*gQuery.net) &&
           (!gFetchedOnce || millis() - gLastFetchMs >= FETCH_INTERVAL_S * 1000UL)) {
         gFetchedOnce = true;
         gLastFetchMs = millis();
-        if (!fetchLive(gSettings.query, gLive) && gLive.error[0] == 0)
+        if (!fetchLive(gQuery, gLive) && gLive.error[0] == 0)
           gLastFetchMs = millis() - FETCH_INTERVAL_S * 1000UL;  // clock was just set: refetch now
       }
       if (gInfoUntil && (int32_t)(millis() - gInfoUntil) < 0) break;

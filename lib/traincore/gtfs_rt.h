@@ -3,13 +3,15 @@
 //
 // The Metro-North feed is ~120 KB, too big to buffer comfortably on an ESP32,
 // so this walks the protobuf wire format one byte at a time and keeps only
-// trips leaving the query's station on its line, in its direction. A trip is
-// inbound if its next stop is closer to Grand Central. No protobuf library or
+// trips leaving the query's station on its line, in its direction. Works for
+// any railroad with a table in data/ (Metro-North, LIRR, ...); reads the MTA
+// railroad extension (track, status) where present. No protobuf library or
 // generated code is needed.
 #include <stddef.h>
 #include <stdint.h>
 
 #include "departure.h"
+#include "network.h"
 
 class ByteSource {
  public:
@@ -39,5 +41,5 @@ struct GtfsRtResult {
 // Decode the feed from `src`. `length` is the body length if known, or 0 to
 // read until end of stream. Matching departures at or after `notBefore` are
 // merged into `out` (sorted, at most `cap`); *n is updated.
-GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const Query& q, int64_t notBefore,
+GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const Resolved& q, int64_t notBefore,
                          Departure* out, int* n, int cap);
