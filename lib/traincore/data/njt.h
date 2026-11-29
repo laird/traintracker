@@ -8705,6 +8705,7 @@ static const NetData kData = {
   kAliases, 0,
   kEvents, kListOffsets, kStationDay, 14,
   kDates, 155, {1, 5, 5, 5, 5, 6, 4},
+  20261129,  // version (generation date)
 };
 
 }  // namespace net_njt

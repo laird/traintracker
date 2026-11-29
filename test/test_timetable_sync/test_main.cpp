@@ -1,0 +1,174 @@
+// Downloaded timetables: fetch from the published index, store in flash,
+// survive power-off, and never replace good data with a bad download.
+#include "../helpers/helpers.h"
+#include "timetable_sync.h"
+
+// NOR flash in RAM: erase sets 0xFF, writes can only clear bits; contents
+// persist across "reboots" (new TimetableSync objects).
+struct RamFlash : FlashArea {
+  std::vector<uint8_t> mem;
+  int erases = 0;
+  explicit RamFlash(size_t n) : mem(n, 0xFF) {}
+  size_t size() const override { return mem.size(); }
+  bool erase(size_t off, size_t len) override {
+    if (off % 4096 || len % 4096 || off + len > mem.size()) return false;
+    memset(mem.data() + off, 0xFF, len);
+    erases++;
+    return true;
+  }
+  bool write(size_t off, const uint8_t* d, size_t len) override {
+    if (off + len > mem.size()) return false;
+    for (size_t i = 0; i < len; i++) mem[off + i] &= d[i];
+    return true;
+  }
+  bool read(size_t off, uint8_t* d, size_t len) override {
+    if (off + len > mem.size()) return false;
+    memcpy(d, mem.data() + off, len);
+    return true;
+  }
+  const uint8_t* map(size_t len) override { return len <= mem.size() ? mem.data() : nullptr; }
+  void unmap() override {}
+};
+
+static const char* kBase = "https://example.test/timetables/";
+
+// The recorded MBTA timetable, re-stamped as a newer version.
+static std::vector<uint8_t> blobWithVersion(uint32_t v) {
+  std::vector<uint8_t> b = readFile("test/data/mbta.ttd");
+  b[8] = v;
+  b[9] = v >> 8;
+  b[10] = v >> 16;
+  b[11] = v >> 24;
+  return b;
+}
+
+static std::vector<uint8_t> indexFor(uint32_t version, size_t size) {
+  char json[200];
+  snprintf(json, sizeof json, R"({"mbta":{"version":%u,"size":%zu},"tfl-not-a-railroad":{"version":1,"size":1}})",
+           version, size);
+  return text(json);
+}
+
+void test_first_download_then_up_to_date() {
+  uint32_t newer = builtinVersion("mbta") + 7;
+  std::vector<uint8_t> blob = blobWithVersion(newer);
+  RamFlash flash(1536 * 1024);
+  MockFetcher f;
+  f.on("index.json", indexFor(newer, blob.size()));
+  f.on("mbta.ttd", blob);
+  {
+    TimetableSync sync(flash, kBase);
+    TEST_ASSERT_EQUAL(0, sync.load());  // empty flash
+    SyncResult r = sync.sync("bos", f);
+    TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+    TEST_ASSERT_EQUAL(1, r.downloaded);
+    TEST_ASSERT_EQUAL(newer, sync.storedVersion("mbta"));
+    TEST_ASSERT_EQUAL(newer, agencyByKey("mbta")->version);  // the download is in use
+    // Same index again: nothing downloaded or erased.
+    int erases = flash.erases;
+    r = sync.sync("bos", f);
+    TEST_ASSERT_TRUE(r.ok);
+    TEST_ASSERT_EQUAL(0, r.downloaded);
+    TEST_ASSERT_EQUAL(1, f.count("mbta.ttd"));
+    TEST_ASSERT_EQUAL(erases, flash.erases);
+  }
+  // Power off and on: a new TimetableSync finds it in flash.
+  TEST_ASSERT_EQUAL(builtinVersion("mbta"), agencyByKey("mbta")->version);  // unloaded with the old object
+  TimetableSync reboot(flash, kBase);
+  TEST_ASSERT_EQUAL(1, reboot.load());
+  TEST_ASSERT_EQUAL(newer, agencyByKey("mbta")->version);
+  const NetData& d = *agencyByKey("mbta");
+  TEST_ASSERT_EQUAL_STRING("South Station", d.stations[stationIndex(d, "place-sstat")].name);
+}
+
+void test_not_newer_than_builtin_is_skipped() {
+  RamFlash flash(1536 * 1024);
+  MockFetcher f;
+  f.on("index.json", indexFor(builtinVersion("mbta"), 1000));
+  TimetableSync sync(flash, kBase);
+  SyncResult r = sync.sync("bos", f);
+  TEST_ASSERT_TRUE(r.ok);
+  TEST_ASSERT_EQUAL(0, r.downloaded);
+  TEST_ASSERT_EQUAL(0, f.count(".ttd"));
+  TEST_ASSERT_EQUAL(0, flash.erases);
+  // Another city's railroads aren't touched either.
+  r = sync.sync("lon", f);
+  TEST_ASSERT_TRUE(r.ok);
+  TEST_ASSERT_EQUAL(0, f.count(".ttd"));
+}
+
+void test_bad_downloads_change_nothing_usable() {
+  uint32_t newer = builtinVersion("mbta") + 7;
+  std::vector<uint8_t> blob = blobWithVersion(newer);
+  // Truncated: shorter than the index says.
+  {
+    RamFlash flash(1536 * 1024);
+    MockFetcher f;
+    f.on("index.json", indexFor(newer, blob.size()));
+    f.on("mbta.ttd", std::vector<uint8_t>(blob.begin(), blob.begin() + blob.size() / 2));
+    TimetableSync sync(flash, kBase);
+    SyncResult r = sync.sync("bos", f);
+    TEST_ASSERT_FALSE(r.ok);
+    TEST_ASSERT_EQUAL(0, r.downloaded);
+    TEST_ASSERT_EQUAL(builtinVersion("mbta"), agencyByKey("mbta")->version);  // compiled-in still used
+    TimetableSync reboot(flash, kBase);
+    TEST_ASSERT_EQUAL(0, reboot.load());
+  }
+  // Offline: nothing erased.
+  {
+    RamFlash flash(1536 * 1024);
+    MockFetcher f;
+    f.on("index.json", {}, -1);
+    TimetableSync sync(flash, kBase);
+    SyncResult r = sync.sync("bos", f);
+    TEST_ASSERT_FALSE(r.ok);
+    TEST_ASSERT_EQUAL_STRING("offline", r.error);
+    TEST_ASSERT_EQUAL(0, flash.erases);
+  }
+  // Too big for the flash area.
+  {
+    RamFlash flash(64 * 1024);
+    MockFetcher f;
+    f.on("index.json", indexFor(newer, blob.size()));
+    f.on("mbta.ttd", blob);
+    TimetableSync sync(flash, kBase);
+    SyncResult r = sync.sync("bos", f);
+    TEST_ASSERT_EQUAL_STRING("no room", r.error);
+    TEST_ASSERT_EQUAL(0, flash.erases);
+  }
+}
+
+void test_corrupted_flash_is_ignored() {
+  uint32_t newer = builtinVersion("mbta") + 7;
+  std::vector<uint8_t> blob = blobWithVersion(newer);
+  RamFlash flash(1536 * 1024);
+  MockFetcher f;
+  f.on("index.json", indexFor(newer, blob.size()));
+  f.on("mbta.ttd", blob);
+  {
+    TimetableSync sync(flash, kBase);
+    TEST_ASSERT_TRUE(sync.sync("bos", f).ok);
+  }
+  flash.mem[4096 + 200] ^= 0xFF;  // damage the stored timetable's header
+  flash.mem[4096 + 108] = 0xEE;
+  TimetableSync reboot(flash, kBase);
+  TEST_ASSERT_EQUAL(0, reboot.load());
+  TEST_ASSERT_EQUAL(builtinVersion("mbta"), agencyByKey("mbta")->version);
+  // The next sync repairs it.
+  SyncResult r = reboot.sync("bos", f);
+  TEST_ASSERT_TRUE(r.ok);
+  TEST_ASSERT_EQUAL(newer, agencyByKey("mbta")->version);
+}
+
+void setUp() {}
+void tearDown() { clearDownloadedNets(); }
+
+int main() {
+  useTimeZone("EST5EDT,M3.2.0,M11.1.0");
+  UNITY_BEGIN();
+  RUN_TEST(test_first_download_then_up_to_date);
+  RUN_TEST(test_not_newer_than_builtin_is_skipped);
+  RUN_TEST(test_bad_downloads_change_nothing_usable);
+  RUN_TEST(test_corrupted_flash_is_ignored);
+  return UNITY_END();
+}

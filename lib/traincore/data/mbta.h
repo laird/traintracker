@@ -3560,6 +3560,7 @@ static const NetData kData = {
   kAliases, 1223,
   kEvents, kListOffsets, kStationDay, 7,
   kDates, 15, {0, 1, 1, 1, 2, 3, 0},
+  20261129,  // version (generation date)
 };
 
 }  // namespace net_mbta

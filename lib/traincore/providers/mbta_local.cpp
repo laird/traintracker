@@ -53,7 +53,8 @@ class MbtaLocal : public Provider {
       fd["attributes"]["direction_destinations"] = true;
       JsonDocument doc;
       JsonByteReader reader{body};
-      if (deserializeJson(doc, reader, DeserializationOption::Filter(filter))) return false;
+      if (deserializeJson(doc, reader, DeserializationOption::Filter(filter)) || !doc["data"].is<JsonArrayConst>())
+        return false;  // (a filtered parse accepts anything: check the shape)
       // Exact id / number first, then names containing the text.
       for (int pass = 0; pass < 2 && numRoutes < 2; pass++) {
         for (JsonObjectConst r : doc["data"].as<JsonArrayConst>()) {
@@ -95,7 +96,8 @@ class MbtaLocal : public Provider {
           fd["attributes"]["name"] = true;
           JsonDocument doc;
           JsonByteReader reader{body};
-          if (deserializeJson(doc, reader, DeserializationOption::Filter(filter))) return false;
+          if (deserializeJson(doc, reader, DeserializationOption::Filter(filter)) || !doc["data"].is<JsonArrayConst>())
+            return false;
           for (JsonObjectConst s : doc["data"].as<JsonArrayConst>()) {
             if (n == cap) break;
             StopChoice& ch = out[n++];

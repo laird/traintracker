@@ -56,7 +56,10 @@ class Tfl : public Provider {
       m["modes"] = true;
       JsonDocument doc;
       JsonByteReader reader{body};
-      if (deserializeJson(doc, reader, DeserializationOption::Filter(filter))) return false;
+      if (deserializeJson(doc, reader, DeserializationOption::Filter(filter)) || !doc["matches"].is<JsonArrayConst>()) {
+        *error = "bad reply";
+        return false;
+      }
       for (JsonObjectConst match : doc["matches"].as<JsonArrayConst>()) {
         if (n == cap) break;
         StopChoice& ch = out[n++];
@@ -120,8 +123,9 @@ class Tfl : public Provider {
       a[k] = true;
     JsonDocument doc;
     JsonByteReader reader{body};
-    if (deserializeJson(doc, reader, DeserializationOption::Filter(filter))) {
-      *error = "bad JSON";
+    // (A filtered parse accepts anything, e.g. an HTML error page: check the shape.)
+    if (deserializeJson(doc, reader, DeserializationOption::Filter(filter)) || !doc.is<JsonArrayConst>()) {
+      *error = "bad reply";
       return false;
     }
     for (JsonObjectConst arr : doc.as<JsonArrayConst>()) {
@@ -175,7 +179,10 @@ class Tfl : public Provider {
       }
       JsonDocument doc;
       JsonByteReader reader{body};
-      if (deserializeJson(doc, reader, DeserializationOption::Filter(filter))) return false;
+      if (deserializeJson(doc, reader, DeserializationOption::Filter(filter)) || !doc["naptanId"].is<const char*>()) {
+        *error = "bad reply";
+        return false;
+      }
       JsonArrayConst kids = doc["children"].as<JsonArrayConst>();
       JsonDocument self;  // a single bus stop: no children, it is the choice
       if (kids.size() == 0) self.add(doc.as<JsonObjectConst>());
@@ -234,7 +241,10 @@ class Tfl : public Provider {
       a["platformName"] = true;
       JsonDocument doc;
       JsonByteReader reader{body};
-      if (deserializeJson(doc, reader, DeserializationOption::Filter(filter))) return false;
+      if (deserializeJson(doc, reader, DeserializationOption::Filter(filter)) || !doc.is<JsonArrayConst>()) {
+        *error = "bad reply";
+        return false;
+      }
       // Group by line, then platform, for a tidy list.
       JsonArrayConst all = doc.as<JsonArrayConst>();
       for (JsonObjectConst first : all) {

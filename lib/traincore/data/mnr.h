@@ -10945,6 +10945,7 @@ static const NetData kData = {
   kAliases, 0,
   kEvents, kListOffsets, kStationDay, 77,
   kDates, 176, {70, 71, 72, 73, 74, 75, 76},
+  20261129,  // version (generation date)
 };
 
 }  // namespace net_mnr

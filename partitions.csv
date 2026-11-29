@@ -1,0 +1,9 @@
+# Train Tracker flash layout (4 MB):
+#   app0    the firmware (all railroads compiled in is ~1.9 MB)
+#   ttdata  downloaded timetables (kept across power-off; see src/timetables.cpp)
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x260000,
+ttdata,   data, 0x40,    0x270000, 0x180000,
+coredump, data, coredump,0x3F0000, 0x10000,

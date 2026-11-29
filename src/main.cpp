@@ -20,6 +20,7 @@
 #include "portal.h"
 #include "settings.h"
 #include "store.h"
+#include "timetables.h"
 
 namespace {
 
@@ -209,6 +210,24 @@ void drawRunningScreen() {
   }
 }
 
+// Railroad timetables: check the published ones at start-up and then every
+// TIMETABLE_CHECK_DAYS (hourly retries after a failure).
+void maybeUpdateTimetables() {
+  static uint32_t lastTry = 0;
+  static bool tried = false, ok = false;
+  if (WiFi.status() != WL_CONNECTED || !timeValid() || !cityHasTimetables(gSettings.city)) return;
+  uint32_t wait = ok ? TIMETABLE_CHECK_DAYS * 86400000UL : 3600000UL;
+  if (tried && millis() - lastTry < wait) return;
+  tried = true;
+  lastTry = millis();
+  // Only show it when something is waiting on it; otherwise update quietly.
+  if (!gProvider) displayMessage("Timetables", "Downloading...");
+  char status[48];
+  ok = timetablesUpdate(gSettings.city, deviceFetcher(), status, sizeof status);
+  resolveStop();  // the tables may have been replaced
+  gScreenKey = 0;
+}
+
 // ---------------------------------------------------------------- button
 
 // Short press: show station / settings address for a few seconds.
@@ -248,6 +267,7 @@ void setup() {
   displayLogo("Train Tracker");
   uint32_t logoShown = millis();
   loadSettings(gSettings);
+  timetablesBegin();  // downloaded timetables, kept in flash across power-off
   resolveStop();
   const City* city = cityByKey(gSettings.city);
   if (!city) city = &cityAt(0);
@@ -291,6 +311,7 @@ void loop() {
       break;
 
     case Mode::Running:
+      maybeUpdateTimetables();
       if (WiFi.status() == WL_CONNECTED && gProvider && gProvider->hasLive(credsFor(gSettings, *gProvider)) &&
           gSettings.hasStop() &&
           (!gFetchedOnce || millis() - gLastFetchMs >= FETCH_INTERVAL_S * 1000UL)) {

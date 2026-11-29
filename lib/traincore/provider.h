@@ -128,5 +128,9 @@ Provider& providerAt(int i);
 Provider* providerByKey(const char* key);
 const City& cityOf(const Provider& p);
 
+// The time providers use for rate limits (time(nullptr) unless a test sets a clock).
+time_t providerNow();
+void setProviderClock(time_t (*clock)());
+
 // Percent-encode s for a URL path or query value.
 void urlEncode(const char* s, char* out, size_t cap);

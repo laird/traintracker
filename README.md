@@ -119,30 +119,39 @@ aboard and Delayed (MBTA).
    * The password is random each boot.
 3. **Fill in the page that opens.** It pops up like a hotel Wi-Fi login
    page. If it doesn't, the screen shows a second code that opens
-   `http://192.168.4.1/`. Choose:
-   * your home Wi-Fi and its password
-   * the **city** and **transit system**
-   * for a railroad: the **line** (or "Any line") and the **station**
-   * for buses, subway and London: **search** for your stop by name (London)
-     or route (Boston). Then pick the platform, or the side of the road. This
-     needs the internet, so during first-time setup you can save Wi-Fi first
-     and pick the stop afterwards. The tracker then shows a QR code that
-     opens its settings page.
-   * any **login or key** the system uses. Only that system's fields are
-     shown, such as the NJ Transit API login, or the optional free MBTA or
-     TfL keys.
-   * the **direction**, labeled with where trains actually go, such as
-     "Toward NYC: to Grand Central" or "Away: to Croton-Harmon,
-     Poughkeepsie"
-   * **when to leave:**
+   `http://192.168.4.1/`. On the page:
+   * **Wi-Fi:** your home network and its password.
+   * **City:** New York, Boston or London.
+   * **Station or stop:** type part of the name, such as "Irvington", and
+     pick from the list. The list shows which system each one belongs to
+     ("Irvington · Metro-North"). Railroads are searched on the tracker
+     itself, even offline. Buses, subway and London are searched online:
+     London by stop name, Boston buses by route number.
+   * **Direction:** labeled with where the trains go, such as "To Grand
+     Central" or "To Croton-Harmon, Poughkeepsie". At stations several lines
+     serve, there are also per-line choices ("Harlem line: to …"). For
+     London you pick a platform ("Victoria · Northbound - Platform 6"); for
+     buses, the side of the road ("Stop OP, towards Marble Arch").
+   * **Logins and keys:** only those the chosen system uses, such as the NJ
+     Transit API login, or the optional free MBTA or TfL keys.
+   * **When to leave:**
      * the best time to leave, from–to minutes before the train
      * when it's too late
      * when to "get ready"
      * how late a train must be for the yellow ring
+
+   So for your stop: **New York → "Irvington" → Irvington · Metro-North →
+   To Grand Central.**
+
+   **Without internet yet:** if the stop can't be searched during
+   first-time setup, save just the Wi-Fi and city. Once the tracker is
+   online it shows a **SETUP** code that opens its settings page, where
+   everything can be searched.
+
+<img src="docs/setup-stop.png" alt="Picking a stop: city, station, direction" width="300">
+
 4. **Tap Save.** The tracker restarts, joins your Wi-Fi and starts counting
    down.
-
-<img src="docs/setup-page.png" alt="The setup page on a phone" width="300">
 
 **To change settings later**, either:
 * from a device on the same Wi-Fi, open **http://traintracker.local/**, or
@@ -189,28 +198,45 @@ every 3 minutes.
 
 ## Installing
 
-**One firmware covers every railroad.** All four railroads fit in one
-image, and you pick the line on the setup page. Builds differ only by
-**board**, since each has a different screen chip and CPU. Each GitHub
-release has three files:
+**Pick a file for your board and city.** Every file supports every city
+and system. The variant only decides which railroad timetables are built
+in. Built-in timetables work offline from the first boot; the rest are
+downloaded once the tracker is online.
 
-| Board | File |
-|---|---|
-| Waveshare ESP32-C3-LCD-0.71 (round) | `traintracker-c3round.bin` |
-| ESP32-2432S028R "Cheap Yellow Display" | `traintracker-cyd.bin` |
-| LilyGO T-Display | `traintracker-tdisplay.bin` |
+| Board | New York | Boston | London, or download-only | Everything |
+|---|---|---|---|---|
+| Waveshare ESP32-C3-LCD-0.71 (round) | `traintracker-c3round-nyc.bin` | `…-bos.bin` | `…-none.bin` | `…-all.bin` |
+| ESP32-2432S028R "Cheap Yellow Display" | `traintracker-cyd-nyc.bin` | `…-bos.bin` | `…-none.bin` | `…-all.bin` |
+| LilyGO T-Display | `traintracker-tdisplay-nyc.bin` | `…-bos.bin` | `…-none.bin` | `…-all.bin` |
 
 Flash the file at address 0. Any of these works:
-* `esptool.py write_flash 0x0 traintracker-c3round.bin`
+* `esptool.py write_flash 0x0 traintracker-c3round-nyc.bin`
 * a browser flasher such as [ESP Tool](https://espressif.github.io/esptool-js/)
 
 No PlatformIO is needed.
 
+### What is kept when the power is off
+
+Everything that matters, in flash:
+* **Settings:** Wi-Fi, stop, timing and logins, in NVS.
+* **Downloaded timetables:** in their own flash area (`ttdata` in
+  `partitions.csv`).
+
+The tracker re-downloads timetables only when newer ones are published. It
+checks at start-up and then weekly. A failed or partial download never
+replaces good data. London and bus stops need no stored data: they are
+looked up live.
+
 **Making a release:** push a tag like `v1.0.0`. The GitHub workflow
 (`.github/workflows/build.yml`) then:
-1. downloads fresh timetables for all four railroads
+1. refreshes all timetables
 2. runs the tests
-3. builds the three images and attaches them to the release
+3. builds every board × variant and attaches them to the release
+
+`.github/workflows/timetables.yml` rebuilds the timetables every Monday
+and publishes them as the `timetables` release, which trackers download.
+Run it once by hand (Actions → timetables → Run workflow) to create that
+release.
 
 Every other push builds and tests too, and keeps the images as a workflow
 artifact. Rebuilding refreshes the timetables, and re-flashing brings them
@@ -259,16 +285,20 @@ off-screen and pushed at once, so there is no flicker.
 
 ## Updating the timetables
 
-Railroads publish new timetables every few weeks to months. The MBTA's
-published file covers only about two weeks ahead. Past each table's last
-date, the tracker repeats the most recent pattern for that weekday. Live
-data is unaffected. To refresh the tables:
+This is automatic. Trackers download newer timetables from the weekly
+`timetables` release (`TIMETABLE_URL` in `include/config.h`) and keep them
+in flash.
+
+To refresh the built-in copies yourself, for a build or for offline use:
 
 ```sh
-python3 tools/gen_schedule.py            # all four railroads (downloads each GTFS)
-python3 tools/gen_schedule.py mbta       # just one
-pio run -e c3round -t upload
+python3 tools/gen_schedule.py      # all railroads, from their published GTFS
+python3 tools/gen_schedule.py mbta # just one
 ```
+
+This writes:
+* `lib/traincore/data/*.h`: compiled in
+* `build/timetables/*.ttd` and `index.json`: what trackers download
 
 ## NJ Transit live data
 
@@ -287,20 +317,27 @@ its data from their servers, which is why each person uses their own login.
 ## Tests
 
 ```sh
-pio test -e native
+pio test -e native                         # all suites (no network needed)
+pio test -e native -f test_provider_tfl    # one
 ```
 
-These run on your computer, not the board. They cover:
-* **Live decoding:**
-  * the GTFS-realtime decoder, against synthetic feeds and real Metro-North
-    and LIRR captures, at every station in both directions
-  * delays, track, status and `direction_id`
-* **MBTA:** parsing real and synthetic V3 API responses.
-* **Timetables:**
-  * one station per railroad, including the curving lines
-  * after midnight, and past the timetable's end
-* **Setup:** settings-form handling and the SETUP QR payload size.
-* **Colors.**
+There is one suite per transit provider. Each runs that provider against
+recorded real responses (`test/data/`) through a mock fetcher, including
+failures:
+
+| Suite | Covers |
+|---|---|
+| `test_provider_mnr` | Live feed: recorded, at every station, with delays. Offline search and directions. HTTP and garbage errors. Timetable. |
+| `test_provider_lirr` | Live feed (`direction_id`), every station. The curving Far Rockaway branch. Errors. |
+| `test_provider_njt` | Login form. Token reuse, rejection, expiry and rate limit. Credentials. Search. Timetable. |
+| `test_provider_mbta` | V3 predictions (real and synthetic). API key header. API error documents. Search and directions. |
+| `test_provider_mbtabus` | Route search, no such route, offline. Bus and subway predictions. Key. Errors. |
+| `test_provider_tfl` | Search. Station platforms. Bus stop pairs, single stops and hubs. Arrivals. App key. Nothing found. Errors. |
+| `test_timetable_sync` | Download, store, survive power-off. Skip when not newer. Truncated download. Offline. No room. Corrupted flash repaired. |
+| `test_core` | GTFS-realtime decoding. Timetables after midnight and past their end. Downloaded tables identical to compiled ones. Settings forms. Colors and timing. |
+
+Use `tools/livecheck` to try a provider against the real API (see
+[docs/ADDING_A_CITY.md](docs/ADDING_A_CITY.md)).
 
 ## Troubleshooting
 

@@ -4810,6 +4810,7 @@ static const NetData kData = {
   kAliases, 0,
   kEvents, kListOffsets, kStationDay, 18,
   kDates, 93, {17, 9, 10, 10, 10, 11, 16},
+  20261129,  // version (generation date)
 };
 
 }  // namespace net_lirr

@@ -4,14 +4,42 @@
 
 #include <initializer_list>
 
+// Which timetables are compiled in: a build flag per release variant
+// (-D TT_BUILTIN_NYC, TT_BUILTIN_BOS, TT_BUILTIN_NONE); default: all of them.
+// Anything not compiled in is downloaded (see netblob.h).
+#if !defined(TT_BUILTIN_NONE) && !defined(TT_BUILTIN_NYC) && !defined(TT_BUILTIN_BOS)
+#define TT_BUILTIN_NYC 1
+#define TT_BUILTIN_BOS 1
+#endif
+#ifdef TT_BUILTIN_NYC
 #include "data/lirr.h"
-#include "data/mbta.h"
 #include "data/mnr.h"
 #include "data/njt.h"
+#endif
+#ifdef TT_BUILTIN_BOS
+#include "data/mbta.h"
+#endif
 
 namespace {
-const NetData* const kAgencies[] = {&net_mnr::kData, &net_lirr::kData, &net_njt::kData, &net_mbta::kData};
-const int kNumAgencies = sizeof kAgencies / sizeof kAgencies[0];
+const NetData* const kAgencies[] = {
+#ifdef TT_BUILTIN_NYC
+    &net_mnr::kData, &net_lirr::kData, &net_njt::kData,
+#endif
+#ifdef TT_BUILTIN_BOS
+    &net_mbta::kData,
+#endif
+    nullptr};
+const int kNumAgencies = sizeof kAgencies / sizeof kAgencies[0] - 1;
+
+// Downloaded timetables, by key (newer than what's compiled in, if anything is).
+const int kMaxDownloaded = 8;
+const NetData* gDownloaded[kMaxDownloaded] = {};
+
+const NetData* builtin(const char* key) {
+  for (int i = 0; i < kNumAgencies; i++)
+    if (!strcmp(kAgencies[i]->key, key)) return kAgencies[i];
+  return nullptr;
+}
 
 struct Event {
   uint16_t dep;  // minutes after service-day midnight
@@ -76,9 +104,35 @@ int numAgencies() { return kNumAgencies; }
 const NetData& agencyAt(int i) { return *kAgencies[i]; }
 
 const NetData* agencyByKey(const char* key) {
-  for (int i = 0; i < kNumAgencies; i++)
-    if (!strcmp(kAgencies[i]->key, key)) return kAgencies[i];
-  return nullptr;
+  if (!key) return nullptr;
+  for (const NetData* d : gDownloaded)
+    if (d && !strcmp(d->key, key)) return d;
+  return builtin(key);
+}
+
+uint32_t builtinVersion(const char* key) {
+  const NetData* d = builtin(key);
+  return d ? d->version : 0;
+}
+
+bool useDownloadedNet(const NetData* net) {
+  const NetData* b = builtin(net->key);
+  if (b && b->version >= net->version) return false;  // what's compiled in is as new
+  for (const NetData*& d : gDownloaded)
+    if (d && !strcmp(d->key, net->key)) {
+      d = net;
+      return true;
+    }
+  for (const NetData*& d : gDownloaded)
+    if (!d) {
+      d = net;
+      return true;
+    }
+  return false;
+}
+
+void clearDownloadedNets() {
+  for (const NetData*& d : gDownloaded) d = nullptr;
 }
 
 int stationIndex(const NetData& net, const char* stopId) {

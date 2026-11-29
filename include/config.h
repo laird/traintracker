@@ -6,6 +6,15 @@
 // lib/traincore/providers/ (see docs/ADDING_A_CITY.md). API logins and keys
 // are entered on the setup page.
 
+// Where railroad timetables are published (index.json + <key>.ttd), refreshed
+// weekly by .github/workflows/timetables.yml, and how often to check.
+#ifndef TIMETABLE_URL
+#define TIMETABLE_URL "https://github.com/laird/traintracker/releases/download/timetables/"
+#endif
+#ifndef TIMETABLE_CHECK_DAYS
+#define TIMETABLE_CHECK_DAYS 7
+#endif
+
 // How often to refresh live data, and how long it stays trustworthy.
 #ifndef FETCH_INTERVAL_S
 #define FETCH_INTERVAL_S 30

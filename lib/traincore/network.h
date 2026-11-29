@@ -3,9 +3,17 @@
 #include "departure.h"
 #include "netdata.h"
 
+// Timetables compiled into this build (all, one city's, or none).
 int numAgencies();
 const NetData& agencyAt(int i);
-const NetData* agencyByKey(const char* key);  // nullptr if unknown
+// The timetable to use for a railroad: a newer download, else the compiled-in
+// one; nullptr if neither is available.
+const NetData* agencyByKey(const char* key);
+uint32_t builtinVersion(const char* key);  // 0 if not compiled in
+// Downloaded timetables (see netblob.h). Ignored if not newer than the
+// compiled-in one; the NetData must stay valid until cleared.
+bool useDownloadedNet(const NetData* net);
+void clearDownloadedNets();
 
 int stationIndex(const NetData& net, const char* stopId);  // station or platform id; -1 if unknown
 int lineIndex(const NetData& net, const char* routeId);    // -1 if unknown

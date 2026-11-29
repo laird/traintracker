@@ -97,20 +97,31 @@ tools/livecheck/build.sh
 If the API needs a key, pass it as `LIVECHECK_<fieldkey>=...` in the
 environment.
 
-## 5. Add a test with recorded responses
+## 5. Give it its own test suite
 
-Save a few real responses to `test/data/` with `curl`. Then add a test to
-`test/test_traincore/test_main.cpp` using `MockFetcher`; see
-`test_provider_tfl_search_and_options` for a model. Tests run without
-network access:
+Every provider has its own suite, `test/test_provider_<key>/test_main.cpp`.
+Copy `test/test_provider_tfl/` as a model.
+1. **Record responses:** save a few real ones to `test/data/` with `curl`.
+2. **Cover these:**
+   * search and options, with `MockFetcher` replaying the recordings
+   * live departures, including filters and sorting
+   * credentials, if the provider has any
+3. **Cover the failures:** `checkLiveErrors()` from
+   `test/helpers/provider_checks.h` covers an HTTP error, being offline,
+   and garbage data.
+
+The suites run without network access:
 
 ```sh
-pio test -e native
+pio test -e native -f test_provider_paris
 ```
 
 ## Timetable providers (rail with a stored schedule)
 
 Follow the same steps, plus these:
+Railroad providers get search and directions for free from `TimetableRail`.
+Their timetables are also published for download automatically.
+
 1. **Generate the tables:** add the system to `AGENCIES` in
    `tools/gen_schedule.py`. Give it:
    * the GTFS URL
@@ -120,9 +131,12 @@ Follow the same steps, plus these:
 
    Then run the script. It writes `lib/traincore/data/<key>.h`.
 2. **Register the tables:** include the header in `network.cpp`, and add it
-   to `kAgencies`.
+   to `kAgencies`. Put it under the city's `TT_BUILTIN_*` flag, so the
+   city's release variant includes it.
 3. **Write the provider:** derive from `TimetableRail` in `rail.cpp`, and
    implement `live()`.
 
-Watch the flash budget. All four railroads currently use about 670 KB, and
-the 3 MB app partition has about 1.2 MB free.
+Watch the flash budget:
+* **App area:** 2.4 MB. The "all" variant uses 1.9 MB.
+* **Downloaded-timetable area:** 1.5 MB, holding one city's railroads at a
+  time. New York's three take about 610 KB.

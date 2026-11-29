@@ -2,7 +2,11 @@ name: build
 
 # Every push / PR: test and build the three board images.
 # A tag like v1.2.0 (or "Run workflow"): also refresh all timetables first and
-# publish a GitHub release with one file per board.
+# publish a GitHub release with one file per board and variant:
+#   all   every railroad's timetable compiled in (works offline from first boot)
+#   nyc   New York's railroads compiled in      bos   Boston's
+#   none  nothing compiled in: timetables are downloaded (also the London build)
+# Every variant downloads newer timetables weekly (.github/workflows/timetables.yml).
 on:
   push:
     branches: ["**"]
@@ -32,18 +36,28 @@ jobs:
 
       - name: Refresh timetables (releases only)
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-        run: python3 tools/gen_schedule.py
+        run: |
+          python3 tools/gen_schedule.py
+          cp build/timetables/mbta.ttd build/timetables/lirr.ttd test/data/  # tests compare them to the new tables
 
       - name: Test
         run: pio test -e native
 
-      - name: Build
-        run: pio run -e c3round -e cyd -e tdisplay
-
-      - name: Collect images
+      - name: Build every board and variant
         run: |
           mkdir -p dist
-          cp .pio/build/*/traintracker-*.bin dist/
+          for variant in all nyc bos none; do
+            case $variant in
+              all) flags="" ;;
+              nyc) flags="-DTT_BUILTIN_NYC" ;;
+              bos) flags="-DTT_BUILTIN_BOS" ;;
+              none) flags="-DTT_BUILTIN_NONE" ;;
+            esac
+            PLATFORMIO_BUILD_FLAGS="$flags" pio run -e c3round -e cyd -e tdisplay
+            for env in c3round cyd tdisplay; do
+              cp .pio/build/$env/traintracker-$env.bin dist/traintracker-$env-$variant.bin
+            done
+          done
           ls -l dist
 
       - uses: actions/upload-artifact@v4
@@ -57,16 +71,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<'EOF'
-          One firmware per board; it covers Metro-North, LIRR, NJ Transit and MBTA Commuter Rail.
-          Pick your railroad, line and station on the phone setup page after flashing.
+          Pick the file for your board and city; pick your stop on the phone setup page after flashing.
+          Every variant supports every city: the variant only decides which railroad timetables are
+          built in (usable offline from the first boot). The others are downloaded once online and
+          kept in flash, and all are refreshed weekly.
 
-          | Board | File |
-          |---|---|
-          | Waveshare ESP32-C3-LCD-0.71 (round) | `traintracker-c3round.bin` |
-          | ESP32-2432S028R "Cheap Yellow Display" | `traintracker-cyd.bin` |
-          | LilyGO T-Display | `traintracker-tdisplay.bin` |
+          | Board | New York | Boston | London / download only | Everything |
+          |---|---|---|---|---|
+          | Waveshare ESP32-C3-LCD-0.71 (round) | `traintracker-c3round-nyc.bin` | `-bos` | `-none` | `-all` |
+          | ESP32-2432S028R "Cheap Yellow Display" | `traintracker-cyd-nyc.bin` | `-bos` | `-none` | `-all` |
+          | LilyGO T-Display | `traintracker-tdisplay-nyc.bin` | `-bos` | `-none` | `-all` |
 
-          Flash at address 0, e.g. `esptool.py write_flash 0x0 traintracker-c3round.bin`
+          Flash at address 0, e.g. `esptool.py write_flash 0x0 traintracker-c3round-nyc.bin`
           or with a browser flasher such as https://espressif.github.io/esptool-js/
           EOF
           gh release create "$GITHUB_REF_NAME" dist/*.bin --title "$GITHUB_REF_NAME" --notes-file notes.md

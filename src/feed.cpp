@@ -44,6 +44,7 @@ int DeviceFetcher::fetch(const HttpRequest& req, const Body& onBody) {
   client.setCACertBundle(kCaBundle);
   HTTPClient http;
   http.useHTTP10(true);  // no chunked encoding: read the body as-is
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);  // GitHub release downloads redirect
   http.setTimeout(15000);
   http.setUserAgent("traintracker-esp32/4.0");
   if (!http.begin(client, req.url)) return -1;

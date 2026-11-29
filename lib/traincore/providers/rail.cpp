@@ -183,7 +183,7 @@ class NjTransit : public TimetableRail {
   // Exchange the login for a token. NJ Transit limits token requests, so at
   // most one every 10 minutes; the token is reused until it stops working.
   bool login(const CredValues& c, Fetcher& f, const char** error) {
-    time_t now = time(nullptr);
+    time_t now = providerNow();
     if (lastLogin_ && now - lastLogin_ < 600) {
       *error = "login wait";
       return false;

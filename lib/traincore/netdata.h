@@ -59,4 +59,5 @@ struct NetData {
   const NetDate* dates;  // sorted
   uint16_t numDates;
   uint16_t weekdayDefault[7];  // day type per weekday (0 = Sunday) past the last date
+  uint32_t version;            // when the table was generated (YYYYMMDD): newer downloads replace it
 };

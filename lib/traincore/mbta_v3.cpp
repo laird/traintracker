@@ -133,6 +133,12 @@ MbtaResult parseMbtaPredictions(ByteSource& src, const NetData* net, int line, i
     res.error = "API error";
     return res;
   }
+  // A filtered parse accepts anything (an HTML error page reads as empty):
+  // insist on the expected shape.
+  if (!doc["data"].is<JsonArrayConst>()) {
+    res.error = "bad reply";
+    return res;
+  }
 
   auto included = [&](const char* type, const char* id) -> JsonObjectConst {
     if (id)

@@ -3,6 +3,7 @@
 // kProviders. Nothing else in the firmware or setup page needs to change.
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "providers.h"
 
@@ -44,6 +45,12 @@ const City& cityOf(const Provider& p) {
   const City* c = cityByKey(p.cityKey());
   return c ? *c : kCities[0];
 }
+
+namespace {
+time_t (*gClock)() = nullptr;
+}
+time_t providerNow() { return gClock ? gClock() : time(nullptr); }
+void setProviderClock(time_t (*clock)()) { gClock = clock; }
 
 void urlEncode(const char* s, char* out, size_t cap) {
   static const char kHex[] = "0123456789ABCDEF";

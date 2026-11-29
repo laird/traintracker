@@ -1,0 +1,1 @@
+{"errors":[{"code":"bad_request","status":"400","source":{"parameter":"filter"},"detail":"Unsupported filter(s): bogus"}],"jsonapi":{"version":"1.0"}}

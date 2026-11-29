@@ -24,6 +24,8 @@ Usage:
 """
 import argparse
 import collections
+import json
+import struct
 import csv
 import datetime as dt
 import io
@@ -36,6 +38,77 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "lib" / "traincore" / "data"
+TTD_DIR = ROOT / "build" / "timetables"  # downloadable copies (published as a release)
+TTD_MAGIC = b"TTD1"
+TTD_FORMAT = 1
+
+
+def write_ttd(path, meta, lines, stations, by_id, follows, aliases, events, offsets, grid, dates, wday_default):
+    """The same tables as data/<key>.h, as one little-endian binary the device can
+    download into flash and use in place (lib/traincore/netblob.cpp reads it)."""
+    strings = bytearray()
+    string_at = {}
+
+    def sref(text):
+        if text not in string_at:
+            string_at[text] = len(strings)
+            strings.extend(text.encode("utf-8") + b"\0")
+        return string_at[text]
+
+    sections = []  # (name, bytes)
+    sections.append(("lines", b"".join(struct.pack("<III", sref(i), sref(n), c) for i, n, c in lines)))
+    sections.append(("stations", b"".join(struct.pack("<IIIHHI", sref(i), sref(n), sref(sh), d, 0, m)
+                                          for i, n, sh, d, m in stations)))
+    sections.append(("byid", bytes(by_id)))
+    sections.append(("follows", bytes(follows)))
+    sections.append(("aliases", b"".join(struct.pack("<II", sref(a), st) for a, st in aliases)))
+    sections.append(("events", bytes(events)))
+    sections.append(("listoffsets", b"".join(struct.pack("<I", o) for o in offsets)))
+    sections.append(("stationday", b"".join(struct.pack("<H", g) for g in grid)))
+    sections.append(("dates", b"".join(struct.pack("<IHH", d, t, 0) for d, t in dates)))
+    HEADER = 160
+    pos, offs, body = HEADER, {}, bytearray()
+    for name, data in sections:
+        offs[name] = pos
+        body += data
+        pad = (-len(data)) % 4
+        body += b"\0" * pad
+        pos += len(data) + pad
+    # Strings are referenced relative to the blob start.
+    string_base = pos
+    blob_strings = bytes(strings)
+    # Re-pack string references now that their base is known.
+    def fix(data, fmt, fields):
+        out = bytearray()
+        size = struct.calcsize(fmt)
+        for i in range(0, len(data), size):
+            vals = list(struct.unpack_from(fmt, data, i))
+            for f in fields:
+                vals[f] += string_base
+            out += struct.pack(fmt, *vals)
+        return bytes(out)
+    body = bytearray(body)
+    for name, fmt, fields in (("lines", "<III", (0, 1)), ("stations", "<IIIHHI", (0, 1, 2)), ("aliases", "<II", (0,))):
+        start = offs[name] - HEADER
+        size = len(dict(sections)[name])
+        body[start:start + size] = fix(bytes(body[start:start + size]), fmt, fields)
+    total = HEADER + len(body) + len(blob_strings)
+
+    def fixed(text, n):
+        b = text.encode("utf-8")[: n - 1]
+        return b + b"\0" * (n - len(b))
+    header = (TTD_MAGIC + struct.pack("<III", TTD_FORMAT, meta["version"], total) + fixed(meta["key"], 8)
+              + fixed(meta["name"], 32) + fixed(meta["region"], 8) + fixed(meta["hub"], 16)
+              + struct.pack("<BBBB", meta["inbound"], len(lines), len(stations), 0)
+              + struct.pack("<HHHH", len(aliases), meta["daytypes"], len(dates), 0)
+              + struct.pack("<7H", *wday_default) + b"\0\0"
+              + struct.pack("<13I", offs["lines"], offs["stations"], offs["byid"], offs["follows"], offs["aliases"],
+                            offs["events"], len(events), offs["listoffsets"], len(offsets), offs["stationday"],
+                            offs["dates"], string_base, len(blob_strings)))
+    assert len(header) == HEADER, len(header)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(header + bytes(body) + blob_strings)
+    return total
 
 AGENCIES = {
     "mnr": dict(
@@ -377,11 +450,28 @@ def generate(key, cfg, zip_path=None):
           f"  kAliases, {len(alias_rows)},",
           f"  kEvents, kListOffsets, kStationDay, {len(daytypes)},",
           f"  kDates, {len(date_rows)}, {{{', '.join(map(str, wday_default))}}},",
+          f"  {dt.date.today().strftime('%Y%m%d')},  // version (generation date)",
           "};", "", f"}}  // namespace {ns}", ""]
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = OUT_DIR / f"{key}.h"
     out.write_text("\n".join(L))
+
+    version = int(dt.date.today().strftime("%Y%m%d"))
+    ttd_size = write_ttd(
+        TTD_DIR / f"{key}.ttd",
+        dict(key=key, name=cfg["name"], region=cfg["region"], hub=cfg["hub_name"], inbound=int(cfg["inbound_dir"]),
+             daytypes=len(daytypes), version=version),
+        [("|".join(line_routes[n]), n, int((routes[line_routes[n][0]].get("route_color", "").strip() or "888888"), 16))
+         for n in line_names_ordered],
+        [(s_, names[s_], short_name(names[s_], cfg["short"]), round(d(s_) * 10), sum(1 << lidx[r] for r in lines_at[s_]))
+         for s_ in station_ids],
+        by_id, sets, alias_rows, blob, offsets, grid, [(int(a), b) for a, b in date_rows], wday_default)
+    index_path = TTD_DIR / "index.json"
+    index = json.loads(index_path.read_text()) if index_path.exists() else {}
+    index[key] = {"version": version, "size": ttd_size, "name": cfg["name"], "region": cfg["region"],
+                  "first": int(dates[0]), "last": int(dates[-1])}
+    index_path.write_text(json.dumps(index, indent=1, sort_keys=True))
     size = len(sets) + len(blob) + 4 * len(offsets) + 2 * len(grid) + 8 * len(date_rows) + 40 * len(station_ids) + 12 * len(alias_rows)
     print(f"{key}: {len(station_ids)} stations, {len(line_names_ordered)} lines, {len(daytypes)} day types, {n_dep} departures, "
           f"~{size // 1024} KB, dates {dates[0]}..{dates[-1]}; straight-line direction agrees with "
