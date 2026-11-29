@@ -2,6 +2,7 @@
 #include <time.h>
 
 #include "departure.h"
+#include "netdata.h"
 #include "settings.h"
 #include "urgency.h"
 
@@ -17,6 +18,7 @@ struct BoardView {
   const char* hubName = "";      // "NYC", "Boston" ("" for search providers)
   const char* trackWord = "Trk";  // "Trk 4", "Plat 6"
   const char* emptyDetail = "None in the timetable";  // shown when there's no train
+  const NetData* net = nullptr;  // railroads: for full destination names
 };
 
 void displayBegin();

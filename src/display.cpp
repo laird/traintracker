@@ -122,11 +122,13 @@ int widthFor(int y, int h) {
 // left at ~25 px/s until the end is in view, pauses, and starts over.
 
 struct Marquee {
-  char text[64];
+  char text[96];
   int left, top, w, h, font, textW;
   uint16_t fg, bg;
   int lastOffset;
+  int8_t rim;  // 0 = a straight line; kRimTop / kRimBottom = along the round screen's edge
 };
+void drawRimFrame(Marquee& m, int offset);
 Marquee gMarquee[4];
 int gNumMarquees = 0;
 uint32_t gMarqueeStart = 0;
@@ -142,6 +144,10 @@ int marqueeOffset(const Marquee& m, uint32_t now) {
 }
 
 void drawMarqueeFrame(Marquee& m, int offset) {
+  if (m.rim) {
+    drawRimFrame(m, offset);
+    return;
+  }
   TFT_eSPI& d = g();
   d.setViewport(m.left, m.top, m.w, m.h);  // clip to this line's strip
   d.fillRect(0, 0, m.w, m.h, m.bg);
@@ -171,6 +177,7 @@ void drawFit(const char* s, int x, int y, int font, int maxW) {
   uint8_t datum = d.getTextDatum();
   int h = d.fontHeight(font);
   Marquee& m = gMarquee[gNumMarquees++];
+  m.rim = 0;
   strncpy(m.text, s, sizeof m.text - 1);
   m.text[sizeof m.text - 1] = 0;
   m.font = font;
@@ -188,6 +195,142 @@ void drawFit(const char* s, int x, int y, int font, int maxW) {
   drawMarqueeFrame(m, 0);
   d.setTextDatum(datum);
 }
+
+
+// ------------------------------------------------------------- text around the rim
+// Round screen: a line of text follows the edge, across the top (reading left
+// to right, letters upright) or along the bottom (letters' tops toward the
+// middle, like the writing on a coin). Each letter is drawn upright into a
+// small sprite and rotated into place. Too long for its arc: it scrolls along it.
+
+const int8_t kRimTop = 1, kRimBottom = 2;
+const float kRimR = 71.5f;                  // radius of the letters' middle line
+const int kRimInner = 63, kRimOuter = 81;   // the band they occupy
+// Arcs, in degrees clockwise from 3 o'clock (y points down).
+const float kTopFrom = 205, kTopTo = 335;    // about 10 o'clock .. 2 o'clock
+const float kBotFrom = 165, kBotTo = 15;     // about 8:30 .. 3:30 (right to left = reading order)
+const char kMark = '\x01';  // stands for the live / timetable / offline mark
+int gRimMark = 0;           // 0 = live (dot), 1 = timetable (ring), 2 = offline (cross)
+
+#ifdef BOARD_C3_ROUND
+TFT_eSprite gGlyph(&tft);
+bool gGlyphOk = false;
+
+float rimArcLen(int8_t rim) {
+  float deg = rim == kRimTop ? kTopTo - kTopFrom : kBotFrom - kBotTo;
+  return kRimR * deg * (float)M_PI / 180;
+}
+
+int glyphWidth(char c) { return c == kMark ? 10 : g().textWidth(String(c).c_str(), 2); }
+int rimTextWidth(const char* s) {
+  int w = 0;
+  for (; *s; s++) w += glyphWidth(*s);
+  return w;
+}
+
+// Paint the band under an arc (from..to degrees, any order) in `color`.
+void fillRimBand(float from, float to, uint16_t color) {
+  TFT_eSPI& d = g();
+  float a = from < to ? from : to, b = from < to ? to : from;
+  // TFT_eSPI arcs: 0 degrees = 6 o'clock, clockwise.
+  int s0 = (int)floorf(a - 90 - 2), s1 = (int)ceilf(b - 90 + 2);
+  int cx = d.width() / 2;
+  for (int x = s0; x < s1;) {  // split where it crosses 6 o'clock (0/360)
+    int lo = ((x % 360) + 360) % 360, hi = lo + (s1 - x);
+    if (hi > 360) hi = 360;
+    d.drawArc(cx, cx, kRimOuter, kRimInner, lo, hi, color, color, false);
+    x += hi - lo;
+  }
+}
+
+// Put the upright letter in gGlyph (ink = anything but `key`) on the canvas,
+// centered at (x, y) and turned by `rad` clockwise, anti-aliased: each screen
+// pixel takes 4x4 samples of the letter and blends by the share that hit ink.
+void stampRotated(int x, int y, float rad, uint16_t key, uint16_t fg) {
+  const uint16_t* px = (const uint16_t*)gGlyph.getPointer();
+  uint16_t keySwapped = (key >> 8) | (key << 8);  // sprites store colors byte-swapped
+  float c = cosf(rad), s = sinf(rad);
+  for (int dy = -12; dy <= 12; dy++)
+    for (int dx = -12; dx <= 12; dx++) {
+      int hits = 0;
+      for (int sy = 0; sy < 4; sy++)
+        for (int sx = 0; sx < 4; sx++) {
+          float ox = dx + (sx + 0.5f) / 4 - 0.5f, oy = dy + (sy + 0.5f) / 4 - 0.5f;
+          int u = (int)floorf(8.5f + ox * c + oy * s), v = (int)floorf(8.5f - ox * s + oy * c);
+          if (u >= 0 && u < 17 && v >= 0 && v < 17 && px[v * 17 + u] != keySwapped) hits++;
+        }
+      if (!hits) continue;
+      int X = x + dx, Y = y + dy;
+      canvas.drawPixel(X, Y, hits == 16 ? fg : canvas.alphaBlend(hits * 255 / 16, fg, canvas.readPixel(X, Y)));
+    }
+}
+
+void drawRimFrame(Marquee& m, int offset) {
+  TFT_eSPI& d = g();
+  bool top = m.rim == kRimTop;
+  float from = top ? kTopFrom : kBotFrom, to = top ? kTopTo : kBotTo;
+  fillRimBand(from, to, m.bg);
+  float len = rimArcLen(m.rim);
+  // Short text is centered on its arc; long text starts at its beginning.
+  float s = m.textW < len ? (len - m.textW) / 2 : -offset;
+  int cx = d.width() / 2;
+  for (const char* p = m.text; *p; p++) {
+    int w = glyphWidth(*p);
+    float mid = s + w / 2.0f;
+    s += w;
+    if (mid - w / 2.0f < -0.5f || mid + w / 2.0f > len + 0.5f || *p == ' ') continue;  // whole letters only
+    float deg = top ? from + mid / kRimR * 180 / (float)M_PI : from - mid / kRimR * 180 / (float)M_PI;
+    float rad = deg * (float)M_PI / 180;
+    int x = (int)lroundf(cx + kRimR * cosf(rad)), y = (int)lroundf(cx + kRimR * sinf(rad));
+    uint16_t key = m.fg ^ 0x0821;  // any color but the text's: transparent
+    gGlyph.fillSprite(key);
+    if (*p == kMark) {
+      if (gRimMark == 0) gGlyph.fillCircle(8, 8, 3, m.fg);
+      else if (gRimMark == 1) gGlyph.drawCircle(8, 8, 3, m.fg);
+      else {
+        gGlyph.drawLine(5, 5, 11, 11, m.fg);
+        gGlyph.drawLine(5, 11, 11, 5, m.fg);
+      }
+    } else {
+      char one[2] = {*p, 0};
+      gGlyph.setTextColor(m.fg);
+      gGlyph.setTextDatum(MC_DATUM);
+      gGlyph.drawString(one, 8, 8, 2);
+    }
+    stampRotated(x, y, (top ? deg + 90 : deg - 90) * (float)M_PI / 180, key, m.fg);
+  }
+  m.lastOffset = offset;
+}
+
+// Write `text` along the top or bottom edge (scrolling if it doesn't fit).
+// Without the off-screen canvas, falls back to a straight line near that edge.
+void drawRim(int8_t rim, const char* text, uint16_t fg, uint16_t bg) {
+  TFT_eSPI& d = g();
+  if (!haveCanvas || !gGlyphOk) {
+    String flat = text;
+    flat.replace(String(kMark), "");
+    d.setTextColor(fg, bg);
+    d.setTextDatum(MC_DATUM);
+    int y = rim == kRimTop ? 22 : 140;
+    drawFit(flat.c_str(), d.width() / 2, y, 2, widthFor(y, 14));
+    return;
+  }
+  Marquee tmp;
+  Marquee& m = gNumMarquees < 4 ? gMarquee[gNumMarquees] : tmp;
+  snprintf(m.text, sizeof m.text, "%s", text);
+  m.rim = rim;
+  m.font = 2;
+  m.fg = fg;
+  m.bg = bg;
+  m.textW = rimTextWidth(m.text);
+  m.w = (int)rimArcLen(rim);
+  if (m.textW > m.w && &m != &tmp) gNumMarquees++;  // scrolls
+  drawRimFrame(m, 0);
+}
+#else
+void drawRimFrame(Marquee&, int) {}
+void drawRim(int8_t, const char*, uint16_t, uint16_t) {}
+#endif
 
 bool gClock24 = false;  // the city's habit: 16:05 (London) or 4:05 PM (New York)
 
@@ -284,61 +427,66 @@ const uint16_t kYellow = 0xFEA0;  // RGB(255, 214, 0): not one of the band color
 
 // ------------------------------------------------------------- main screen
 
+// Full name of where a train goes, when the timetable knows it.
+const char* destLong(const BoardView& v, const Departure& t) {
+  if (v.net && t.term < v.net->numStations) return v.net->stations[t.term].name;
+  return destName(t);
+}
+
+// "16:02 Irvington to Grand Central 16:42": leaves, from, to, arrives.
+void describeTrip(const BoardView& v, const Departure& t, const char* prefix, char* out, size_t cap) {
+  char dep[16], arr[16] = "", route[12] = "";
+  fmtClock((time_t)t.dep, dep, sizeof dep, false);
+  if (t.arr > t.dep) {
+    arr[0] = ' ';
+    fmtClock((time_t)t.arr, arr + 1, sizeof arr - 1, false);
+  }
+  // A stop several routes serve: say which bus it is.
+  if (t.routeLabel[0] && !v.settings->query.route[0]) snprintf(route, sizeof route, " %s", t.routeLabel);
+  snprintf(out, cap, "%s%s %s%s to %s%s", prefix, dep, v.stationName, route, destLong(v, t), arr);
+}
+
+// Round screen. Across the top edge: data source, clock, and the train's
+// track or trouble. Middle: minutes and what to do. Along the bottom edge:
+// the train, e.g. "16:02 Stoke Newington to Liverpool Street 16:27". A late
+// train (or a replacement bus) turns the edge band yellow.
 void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   TFT_eSPI& d = g();
   const Departure& t = v.trains[0];
   const int W = d.width(), cx = W / 2;
-  char buf[48], clock[16];
+  char buf[96], clock[16];
 
-  if (disrupted(t, v.settings->timing)) {
-    // Yellow ring, 6 px, around the edge: the train is late (or a bus).
-    d.fillScreen(kYellow);
-    d.fillSmoothCircle(cx, cx, cx - 7, bg, kYellow);
-    gEdgeInset = 7;  // text (and scrolling) stays inside the ring
-  } else {
-    d.fillScreen(bg);
-  }
+  bool trouble = disrupted(t, v.settings->timing);
+  uint16_t bandBg = trouble ? kYellow : bg, bandFg = trouble ? TFT_BLACK : fg;
+  d.fillScreen(bg);
+  if (trouble) d.fillSmoothCircle(cx, cx, cx - 1, kYellow, bg), d.fillSmoothCircle(cx, cx, kRimInner, bg, kYellow);
+  gEdgeInset = W / 2 - kRimInner;  // the middle text stays inside the band
   d.setTextColor(fg, bg);
   d.setTextDatum(MC_DATUM);
 
-  // Clock with EST/EDT, and the data source as a mark to its left:
-  // filled dot = live, ring = timetable, cross = no Wi-Fi.
-  fmtClock(v.now, buf, sizeof buf, false, true);
-  d.drawString(buf, cx + 5, 22, 2);
-  int mx = cx + 5 - d.textWidth(buf, 2) / 2 - 8, my = 23;
-  if (!v.wifiOk) {
-    d.drawLine(mx - 3, my - 3, mx + 3, my + 3, fg);
-    d.drawLine(mx - 3, my + 3, mx + 3, my - 3, fg);
-  } else if (v.live) {
-    d.fillCircle(mx, my, 3, fg);
-  } else {
-    d.drawCircle(mx, my, 3, fg);
-  }
+  // Top: mark (dot = live, ring = timetable, cross = no Wi-Fi), clock with
+  // EST/EDT, then the track once announced, or what's wrong.
+  gRimMark = !v.wifiOk ? 2 : v.live ? 0 : 1;
+  fmtClock(v.now, clock, sizeof clock, false, true);
+  int n = snprintf(buf, sizeof buf, "%c %s", kMark, clock);
+  if (t.live && t.bus()) snprintf(buf + n, sizeof buf - n, "  BUS");
+  else if (isLate(t, v.settings->timing)) snprintf(buf + n, sizeof buf - n, "  +%d late", t.lateMinutes());
+  else if (t.live && t.track[0]) snprintf(buf + n, sizeof buf - n, "  %s %s", v.trackWord, t.track);
+  drawRim(kRimTop, buf, bandFg, bandBg);
 
-  // Minutes (font 8: digits only, ink rows 33..102), or h:mm (font 7) when far off.
+  // Minutes (font 8: digits only), or h:mm (font 7) when far off.
   if (whole < 100) snprintf(buf, sizeof buf, "%d", whole);
   else snprintf(buf, sizeof buf, "%d:%02d", whole / 60, whole % 60);
-  d.drawString(buf, cx, 66, whole < 100 ? 8 : 7);
+  d.setTextColor(fg, bg);
+  d.setTextDatum(MC_DATUM);
+  d.drawString(buf, cx, 60, whole < 100 ? 8 : 7);
+  drawFit(urgencyShortMessage(whole, v.settings->timing), cx, 110, 4, widthFor(110, 20));
 
-  drawFit(urgencyShortMessage(whole, v.settings->timing), cx, 118, 4, widthFor(118, 22));
-
-  // Departure time (already the delayed time for live trains), then what's
-  // wrong, or the track once announced, or where the train goes.
-  fmtClock((time_t)t.dep, clock, sizeof clock, false);
-  // Red means "only if you hurry": offer the next train instead of details.
+  // Bottom: this train; when it's red ("only if you run") and another is
+  // coming, the next one instead.
   bool offerNext = isRed(whole, v.settings->timing) && v.count > 1;
-  if (t.live && t.bus()) snprintf(buf, sizeof buf, "%s BUS", clock);
-  else if (isLate(t, v.settings->timing)) snprintf(buf, sizeof buf, "%s +%d late", clock, t.lateMinutes());
-  else if (offerNext) {
-    char next[16];
-    fmtClock((time_t)v.trains[1].dep, next, sizeof next, false);
-    snprintf(buf, sizeof buf, "Next %s", next);
-  }
-  else if (t.routeLabel[0] && !v.settings->query.route[0])  // a stop several buses serve: which one
-    snprintf(buf, sizeof buf, "%s %s", t.routeLabel, destName(t));
-  else if (t.live && t.track[0]) snprintf(buf, sizeof buf, "%s %s %s", clock, v.trackWord, t.track);
-  else snprintf(buf, sizeof buf, "%s %s", clock, destName(t));
-  drawFit(buf, cx, 138, 2, widthFor(138, 14));  // scrolls if long ("16:26 Stoke Newington")
+  describeTrip(v, offerNext ? v.trains[1] : t, offerNext ? "Next " : "", buf, sizeof buf);
+  drawRim(kRimBottom, buf, bandFg, bandBg);
 }
 
 void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
@@ -447,6 +595,9 @@ void displayBegin() {
   initGc9d01();
   canvas.setColorDepth(16);
   haveCanvas = canvas.createSprite(tft.width(), tft.height()) != nullptr;
+  gGlyph.setColorDepth(16);
+  gGlyphOk = gGlyph.createSprite(17, 17) != nullptr;  // one letter of the rim text
+  gGlyph.setPivot(8, 8);
   if (!haveCanvas) tft.fillScreen(TFT_BLACK);
 #else
   tft.setRotation(1);  // landscape

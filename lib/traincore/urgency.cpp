@@ -45,7 +45,7 @@ const char* urgencyMessage(int minutes, const Timing& t) {
 
 const char* urgencyShortMessage(int minutes, const Timing& t) {
   if (minutes < t.leaveFrom) return "Run!";
-  if (minutes <= t.leaveTo) return "Leave now";
-  if (minutes <= t.getReady) return "Get ready";
+  if (minutes <= t.leaveTo) return "Go now";
+  if (minutes <= t.getReady) return "Ready";
   return "Relax";
 }

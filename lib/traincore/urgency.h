@@ -4,8 +4,8 @@
 //
 //   under tooLate            skipped: too late, the next train is shown
 //   tooLate .. leaveFrom-1   RED    "Run!" (and the next train is offered)
-//   leaveFrom .. leaveTo     GREEN  "Leave now"  <- the best time to go
-//   leaveTo+1 .. getReady    BLUE   "Get ready"
+//   leaveFrom .. leaveTo     GREEN  "Leave now" ("Go now" on the round screen)  <- the best time to go
+//   leaveTo+1 .. getReady    BLUE   "Get ready" ("Ready")
 //   above getReady           deeper BLUE  "Relax"
 //
 // A train running lateRing or more minutes behind schedule gets a yellow ring.

@@ -198,6 +198,7 @@ void drawRunningScreen() {
   v.settings = &gSettings;
   v.stationName = stopName();
   v.hubName = gQuery.ok() ? gQuery.net->hubName : "";
+  v.net = gQuery.ok() ? gQuery.net : nullptr;
   v.trackWord = gProvider ? gProvider->trackWord() : "Trk";
   v.emptyDetail = gQuery.ok() ? "None in the timetable" : gLive.error[0] ? gLive.error : "None due right now";
 

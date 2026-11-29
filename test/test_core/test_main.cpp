@@ -448,9 +448,9 @@ void test_colors() {
   TEST_ASSERT_EQUAL(255, textColorFor(g11).r);
   TEST_ASSERT_EQUAL(255, textColorFor(b16).r);
   TEST_ASSERT_EQUAL_STRING("Run!", urgencyShortMessage(10, t));
-  TEST_ASSERT_EQUAL_STRING("Leave now", urgencyShortMessage(11, t));
-  TEST_ASSERT_EQUAL_STRING("Leave now", urgencyShortMessage(15, t));
-  TEST_ASSERT_EQUAL_STRING("Get ready", urgencyShortMessage(20, t));
+  TEST_ASSERT_EQUAL_STRING("Go now", urgencyShortMessage(11, t));
+  TEST_ASSERT_EQUAL_STRING("Go now", urgencyShortMessage(15, t));
+  TEST_ASSERT_EQUAL_STRING("Ready", urgencyShortMessage(20, t));
   TEST_ASSERT_EQUAL_STRING("Relax", urgencyShortMessage(21, t));
   TEST_ASSERT_EQUAL_STRING("Run for it!", urgencyMessage(6, t));
 
@@ -462,7 +462,7 @@ void test_colors() {
   walk.getReady = 25;
   TEST_ASSERT_TRUE(isRed(5, walk));
   TEST_ASSERT_EQUAL(190, urgencyColor(7, walk).g);
-  TEST_ASSERT_EQUAL_STRING("Get ready", urgencyShortMessage(24, walk));
+  TEST_ASSERT_EQUAL_STRING("Ready", urgencyShortMessage(24, walk));
 
   // normalize() puts out-of-order values in order.
   Timing bad;

@@ -42,7 +42,7 @@ def text_on(c):
 
 
 def short_msg(m):
-    return "Run!" if m <= RED else "Leave now" if m <= GREEN else "Get ready" if m <= GREEN + 5 else "Relax"
+    return "Run!" if m <= RED else "Go now" if m <= GREEN else "Ready" if m <= GREEN + 5 else "Relax"
 
 
 # ---- same geometry helpers as src/display.cpp
@@ -65,60 +65,105 @@ def draw_fit(img, s, x, y, font, max_w, color, datum="MC"):
 
 YELLOW = (255, 214, 0)
 
+# ---- text around the rim, as drawRim()/drawRimFrame() in src/display.cpp
+RIM_R, RIM_INNER, RIM_OUTER = 71.5, 63, 81
+TOP_FROM, TOP_TO = 205, 335     # degrees clockwise from 3 o'clock
+BOT_FROM, BOT_TO = 165, 15
+MARK = "\x01"
 
-def alert_ring(img):
-    """Solid yellow ring, 6 px, at the edge: the train is late or replaced by a bus.
-    Drawn like the firmware: fill the disc yellow, then the inner disc in the background."""
-    d = ImageDraw.Draw(img)
-    bg = img.getpixel((80, 80))
-    d.ellipse((0, 0, 159, 159), fill=rgb565(YELLOW))
-    d.ellipse((7, 7, 152, 152), fill=bg)
+
+def rim_len(top):
+    return RIM_R * math.radians(TOP_TO - TOP_FROM if top else BOT_FROM - BOT_TO)
+
+
+def glyph_w(c):
+    return 10 if c == MARK else FONTS.width(c, 2)
+
+
+def draw_rim(img, text, top, fg, mark=0, offset=0):
+    """Each letter upright in a 17x17 sprite, rotated into place (nearest pixel, like pushRotated)."""
+    length = rim_len(top)
+    text_w = sum(glyph_w(c) for c in text)
+    s = (length - text_w) / 2 if text_w < length else -offset
+    frm = TOP_FROM if top else BOT_FROM
+    for c in text:
+        w = glyph_w(c)
+        mid = s + w / 2
+        s += w
+        if mid - w / 2 < -0.5 or mid + w / 2 > length + 0.5 or c == " ":
+            continue
+        deg = frm + math.degrees(mid / RIM_R) * (1 if top else -1)
+        x = round(80 + RIM_R * math.cos(math.radians(deg)))
+        y = round(80 + RIM_R * math.sin(math.radians(deg)))
+        g = Image.new("L", (17, 17), 0)
+        if c == MARK:
+            gd = ImageDraw.Draw(g)
+            if mark == 0:
+                gd.ellipse((5, 5, 11, 11), fill=255)
+            elif mark == 1:
+                gd.ellipse((5, 5, 11, 11), outline=255)
+            else:
+                gd.line((5, 5, 11, 11), fill=255)
+                gd.line((5, 11, 11, 5), fill=255)
+        else:
+            rgb = Image.new("RGB", (17, 17))
+            FONTS.draw(rgb, c, 8, 8, 2, (255, 255, 255), "MC")
+            g = rgb.convert("L")
+        stamp_rotated(img, g, x, y, math.radians(deg + 90 if top else deg - 90), fg)
+
+
+def stamp_rotated(img, glyph, x, y, rad, fg):
+    """stampRotated() in src/display.cpp: 4x4 samples per pixel, blended by coverage."""
+    gp = glyph.load()
+    px = img.load()
+    c, s = math.cos(rad), math.sin(rad)
+    for dy in range(-12, 13):
+        for dx in range(-12, 13):
+            hits = 0
+            for sy in range(4):
+                for sx in range(4):
+                    ox, oy = dx + (sx + .5) / 4 - .5, dy + (sy + .5) / 4 - .5
+                    u, v = math.floor(8.5 + ox * c + oy * s), math.floor(8.5 - ox * s + oy * c)
+                    if 0 <= u < 17 and 0 <= v < 17 and gp[u, v] > 127:
+                        hits += 1
+            if hits and 0 <= x + dx < W and 0 <= y + dy < H:
+                a = hits / 16
+                old = px[x + dx, y + dy]
+                px[x + dx, y + dy] = tuple(int(f * a + o * (1 - a) + .5) for f, o in zip(fg, old))
 
 
 def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wifi=True, zone="EST", nxt=None,
-          trackword="Trk", route="", scroll=None):
+          trackword="Trk", route="", scroll=0, stop="Irvington", arr="", nxt_arr=""):
     bg = rgb565(urgency(minutes))
     fg = text_on(urgency(minutes))
     img = Image.new("RGB", (W, H), bg)
-    if bus or late >= 2:
-        alert_ring(img)
-    d = ImageDraw.Draw(img)
-    top = f"{clock} {zone}"
-    FONTS.draw(img, top, 85, 22, 2, fg, "MC")
-    mx, my = 85 - FONTS.width(top, 2) // 2 - 8, 23
-    if not wifi:
-        d.line((mx - 3, my - 3, mx + 3, my + 3), fill=fg)
-        d.line((mx - 3, my + 3, mx + 3, my - 3), fill=fg)
-    elif live:
-        d.ellipse((mx - 3, my - 3, mx + 3, my + 3), fill=fg)
-    else:
-        d.ellipse((mx - 3, my - 3, mx + 3, my + 3), outline=fg)
+    trouble = bus or late >= 2
+    band_fg = (0, 0, 0) if trouble else fg
+    if trouble:  # the band behind the rim text turns yellow
+        d = ImageDraw.Draw(img)
+        d.ellipse((0, 0, 159, 159), fill=rgb565(YELLOW))
+        d.ellipse((80 - RIM_INNER, 80 - RIM_INNER, 80 + RIM_INNER, 80 + RIM_INNER), fill=bg)
+    top = f"{MARK} {clock} {zone}"
+    if bus:
+        top += "  BUS"
+    elif late >= 2:
+        top += f"  +{late} late"
+    elif track:
+        top += f"  {trackword} {track}"
+    draw_rim(img, top, True, band_fg, mark=2 if not wifi else 0 if live else 1)
     whole = int(minutes)
     num = str(whole) if whole < 100 else f"{whole // 60}:{whole % 60:02d}"
-    FONTS.draw(img, num, 80, 66, 8 if whole < 100 else 7, fg, "MC")
-    draw_fit(img, short_msg(whole), 80, 118, 4, width_for(118, 22), fg)
-    if bus:
-        bottom = f"{dep} BUS"
-    elif late >= 2:
-        bottom = f"{dep} +{late} late"
-    elif nxt and int(minutes) <= RED:
-        bottom = f"Next {nxt}"
-    elif route:
-        bottom = f"{route} {term}"
-    elif track:
-        bottom = f"{dep} {trackword} {track}"
+    FONTS.draw(img, num, 80, 60, 8 if whole < 100 else 7, fg, "MC")
+    inset = 80 - RIM_INNER
+    r = 80 - inset
+    hw = lambda y: 0 if abs(y - 80) >= r else int(math.sqrt(r * r - (y - 80) ** 2))  # noqa: E731
+    draw_fit(img, short_msg(whole), 80, 110, 4, 2 * min(hw(100), hw(120)) - 2, fg)
+    route_s = f" {route}" if route else ""
+    if nxt and whole <= RED:
+        bottom = f"Next {nxt} {stop}{route_s} to {term}" + (f" {nxt_arr}" if nxt_arr else "")
     else:
-        bottom = f"{dep} {term}"
-    if scroll is None:
-        draw_fit(img, bottom, 80, 138, 2, width_for(138, 14), fg)
-    else:  # like drawMarqueeFrame(): clip to the line, slide left by `scroll` px
-        w = width_for(138, 14)
-        if FONTS.width(bottom, 2) <= w:
-            FONTS.draw(img, bottom, 80, 138, 2, fg, "MC")
-        else:
-            strip = Image.new("RGB", (w, 16), bg)
-            FONTS.draw(strip, bottom, -scroll, 8, 2, fg, "ML")
-            img.paste(strip, (80 - w // 2, 130))
+        bottom = f"{dep} {stop}{route_s} to {term}" + (f" {arr}" if arr else "")
+    draw_rim(img, bottom, False, band_fg, offset=scroll)
     return img
 
 
@@ -158,15 +203,15 @@ def info(lines):
 
 
 def scrolling_gif(out_path, scale=2):
-    """The bottom line of a long destination scrolling, as the firmware does it."""
-    text_w = FONTS.width("16:26 Stoke Newington", 2)
-    w = width_for(138, 14)
-    travel = text_w - w + 4
+    """A trip too long for the bottom arc scrolling along it, as the firmware does it."""
+    args = dict(zone="GMT", stop="Stoke Newington", arr="16:27")
+    text = "16:02 Stoke Newington to Liverpool Street 16:27"
+    travel = int(sum(glyph_w(c) for c in text) - rim_len(False) + 4)
     frames, durations = [], []
-    for off in [0] + list(range(0, travel + 1, 2)) + [travel]:
-        img = board(24, "16:02", "16:26", "Stoke Newington", zone="GMT", scroll=off)
+    for off in [0] + list(range(0, travel + 1, 3)) + [travel]:
+        img = board(14, "15:48", "16:02", "Liverpool Street", scroll=off, **args)
         frames.append(round_mask(img, scale, (32, 33, 37)))
-        durations.append(80)
+        durations.append(120)
     durations[0] = durations[-1] = 1500  # the pauses at each end
     frames[0].save(out_path, save_all=True, append_images=frames[1:], duration=durations, loop=0)
     print("wrote", out_path)
@@ -211,36 +256,39 @@ def logo(path):
 def main(out_dir, logo_png=None):
     out_dir = pathlib.Path(out_dir)
     sheet([
-        (board(8, "9:14", "9:22", "GCT", nxt="9:53"), "8 min: red, and the\nnext train as an option"),
-        (board(13, "9:09", "9:22", "GCT"), "13 min: green\n(11-15: leave now)"),
-        (board(19, "9:03", "9:22", "GCT"), "19 min: blue"),
-        (board(45, "9:08", "9:53", "GCT"), "45 min: deeper blue"),
-        (board(12, "9:15", "9:27", "", late=5), "5 min late: yellow ring\n(countdown uses new time)"),
-        (board(9, "9:13", "9:22", "", bus=True), "Bus replacing\nthe train"),
-        (board(14, "9:08", "9:22", "", track="2"), "Track announced"),
-        (board(135, "5:04", "7:19", "GCT", live=False, wifi=False), "Overnight, no Wi-Fi\n(2 h 15 min)"),
+        (board(8, "9:14", "9:22", "Grand Central", arr="10:01", nxt="9:53", nxt_arr="10:32"),
+         "8 min: red; the rim\noffers the next train"),
+        (board(13, "9:09", "9:22", "Grand Central", arr="10:01"), "13 min: green\n(11-15: leave now)"),
+        (board(19, "9:03", "9:22", "Grand Central", arr="10:01"), "19 min: blue"),
+        (board(45, "9:08", "9:53", "Grand Central", arr="10:32"), "45 min: deeper blue"),
+        (board(12, "9:15", "9:27", "Grand Central", late=5, arr="10:06"), "5 min late: yellow rim\n(countdown uses new time)"),
+        (board(9, "9:13", "9:22", "Grand Central", bus=True), "Bus replacing\nthe train"),
+        (board(14, "9:08", "9:22", "Grand Central", track="2", arr="10:01"), "Track announced"),
+        (board(135, "5:04", "7:19", "Grand Central", live=False, wifi=False, arr="7:58"), "Overnight, no Wi-Fi\n(2 h 15 min)"),
     ], out_dir / "round-screens.png")
     sheet([
-        (board(9, "9:13", "9:22", "GCT", nxt="9:47"), "9:13  the 9:22 is red:\nrun for it, or..."),
-        (board(5, "9:17", "9:22", "GCT", nxt="9:47"), "9:17  still catchable\nif you run"),
-        (board(29, "9:18", "9:47", "GCT"), "9:18  under 5 min: skipped,\nthe 9:47 is shown: relax"),
-        (board(15, "9:32", "9:47", "GCT"), "9:32  leave now\nfor the 9:47"),
+        (board(9, "9:13", "9:22", "Grand Central", nxt="9:47", nxt_arr="10:26"), "9:13  the 9:22 is red:\nrun for it, or..."),
+        (board(5, "9:17", "9:22", "Grand Central", nxt="9:47", nxt_arr="10:26"), "9:17  still catchable\nif you run"),
+        (board(29, "9:18", "9:47", "Grand Central", arr="10:26"), "9:18  under 5 min: skipped,\nthe 9:47 is shown: relax"),
+        (board(15, "9:32", "9:47", "Grand Central", arr="10:26"), "9:32  leave now\nfor the 9:47"),
     ], out_dir / "round-two-trains.png")
     sheet([
-        (board(13, "16:01", "16:14", "", zone="GMT", track="6", trackword="Plat"),
-         "London: Victoria line\nOxford Circus, platform 6"),
-        (board(8, "16:04", "16:12", "Walthamstow Central", zone="GMT", nxt="16:15"),
+        (board(13, "16:01", "16:14", "Walthamstow Central", zone="GMT", track="6", trackword="Plat",
+               stop="Oxford Circus"), "London: Victoria line\nOxford Circus, platform 6"),
+        (board(8, "16:04", "16:12", "Brixton", zone="GMT", nxt="16:15", stop="Oxford Circus"),
          "Red: the next train\nis offered"),
-        (board(24, "16:02", "16:26", "Stoke Newington", zone="GMT", route="73"), "London: buses at Stop OP\n(the 73 is next)"),
-        (board(12, "11:03", "11:15", "Harvard"), "Boston bus 1\nto Harvard"),
+        (board(24, "16:02", "16:26", "Liverpool Street", zone="GMT", route="73", stop="Stoke Newington"),
+         "London: buses at a stop\n(the 73 is next)"),
+        (board(12, "11:03", "11:15", "Harvard", stop="Mass Ave @ Beacon"), "Boston bus 1\nto Harvard"),
         (qr_screen("http://192.168.1.42/", "SETUP"), "No stop yet: pick it\non the settings page"),
     ], out_dir / "round-london-bus.png", cols=5)
     scrolling_gif(out_dir / "round-scrolling.gif")
     sheet([
-        (board(12, "7:41", "7:53", "Penn", zone="EDT"), "LIRR, Woodmere\n(summer: EDT)"),
-        (board(18, "8:02", "8:20", "South Sta"), "MBTA, Needham Center\n(long name: time dropped)"),
-        (board(7, "6:58", "7:05", "NY Penn", live=False), "NJ Transit, Princeton Jct\n(timetable)"),
-        (board(26, "9:27", "9:53", "GCT", live=False), "Metro-North, timetable only\n(live feed down)"),
+        (board(12, "7:41", "7:53", "Penn Station", zone="EDT", stop="Woodmere", arr="8:31"), "LIRR, Woodmere\n(summer: EDT)"),
+        (board(18, "8:02", "8:20", "South Station", stop="Needham Center", arr="8:57"), "MBTA, Needham Center"),
+        (board(7, "6:58", "7:05", "New York Penn Station", live=False, stop="Princeton Junction", arr="8:14"),
+         "NJ Transit, Princeton Jct\n(timetable; scrolls)"),
+        (board(26, "9:27", "9:53", "Grand Central", live=False, arr="10:32"), "Metro-North, timetable only\n(live feed down)"),
     ], out_dir / "round-railroads.png")
     sheet(([(logo(logo_png), "Power on")] if logo_png else []) + [
         (qr_screen("WIFI:T:WPA;S:TT-A2B;P:3fa2b19c;;"), "Setup 1: scan to join\nthe tracker's Wi-Fi"),
