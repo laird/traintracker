@@ -67,25 +67,29 @@ YELLOW = (255, 214, 0)
 
 # ---- text around the rim, as drawRim()/drawRimFrame() in src/display.cpp
 RIM_R, RIM_INNER, RIM_OUTER = 71.5, 63, 81
-TOP_FROM, TOP_TO = 205, 335     # degrees clockwise from 3 o'clock
-BOT_FROM, BOT_TO = 165, 15
+RIM_GAP = 7  # degrees between the top and bottom lines (the bottom gets the rest of the circle)
 MARK = "\x01"
 
 
-def rim_len(top):
-    return RIM_R * math.radians(TOP_TO - TOP_FROM if top else BOT_FROM - BOT_TO)
+def rim_len(frm, to):
+    return RIM_R * math.radians(abs(to - frm))
+
+
+def top_half(text):
+    """drawRoundBoard(): the top line's arc, half-width in degrees."""
+    half = math.degrees(sum(glyph_w(c) for c in text) / RIM_R) / 2 + 2
+    return min(100, max(30, half))
 
 
 def glyph_w(c):
     return 10 if c == MARK else FONTS.width(c, 2)
 
 
-def draw_rim(img, text, top, fg, mark=0, offset=0):
+def draw_rim(img, text, top, fg, frm, to, mark=0, offset=0):
     """Each letter upright in a 17x17 sprite, rotated into place (nearest pixel, like pushRotated)."""
-    length = rim_len(top)
+    length = rim_len(frm, to)
     text_w = sum(glyph_w(c) for c in text)
     s = (length - text_w) / 2 if text_w < length else -offset
-    frm = TOP_FROM if top else BOT_FROM
     for c in text:
         w = glyph_w(c)
         mid = s + w / 2
@@ -150,7 +154,8 @@ def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wif
         top += f"  +{late} late"
     elif track:
         top += f"  {trackword} {track}"
-    draw_rim(img, top, True, band_fg, mark=2 if not wifi else 0 if live else 1)
+    half = top_half(top)
+    draw_rim(img, top, True, band_fg, 270 - half, 270 + half, mark=2 if not wifi else 0 if live else 1)
     whole = int(minutes)
     num = str(whole) if whole < 100 else f"{whole // 60}:{whole % 60:02d}"
     FONTS.draw(img, num, 80, 60, 8 if whole < 100 else 7, fg, "MC")
@@ -163,7 +168,7 @@ def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wif
         bottom = f"Next {nxt} {stop}{route_s} to {term}" + (f" {nxt_arr}" if nxt_arr else "")
     else:
         bottom = f"{dep} {stop}{route_s} to {term}" + (f" {arr}" if arr else "")
-    draw_rim(img, bottom, False, band_fg, offset=scroll)
+    draw_rim(img, bottom, False, band_fg, 270 - half - RIM_GAP, -90 + half + RIM_GAP, offset=scroll)
     return img
 
 
@@ -204,12 +209,13 @@ def info(lines):
 
 def scrolling_gif(out_path, scale=2):
     """A trip too long for the bottom arc scrolling along it, as the firmware does it."""
-    args = dict(zone="GMT", stop="Stoke Newington", arr="16:27")
-    text = "16:02 Stoke Newington to Liverpool Street 16:27"
-    travel = int(sum(glyph_w(c) for c in text) - rim_len(False) + 4)
+    args = dict(zone="EST", stop="Princeton Junction", arr="8:14")
+    text = "6:58 Princeton Junction to New York Penn Station via Secaucus Junction 8:14"
+    half = top_half(f"{MARK} 6:44 EST")
+    travel = int(sum(glyph_w(c) for c in text) - rim_len(270 - half - RIM_GAP, -90 + half + RIM_GAP) + 4)
     frames, durations = [], []
     for off in [0] + list(range(0, travel + 1, 3)) + [travel]:
-        img = board(14, "15:48", "16:02", "Liverpool Street", scroll=off, **args)
+        img = board(14, "6:44", "6:58", "New York Penn Station via Secaucus Junction", scroll=off, **args)
         frames.append(round_mask(img, scale, (32, 33, 37)))
         durations.append(120)
     durations[0] = durations[-1] = 1500  # the pauses at each end
@@ -277,7 +283,7 @@ def main(out_dir, logo_png=None):
                stop="Oxford Circus"), "London: Victoria line\nOxford Circus, platform 6"),
         (board(8, "16:04", "16:12", "Brixton", zone="GMT", nxt="16:15", stop="Oxford Circus"),
          "Red: the next train\nis offered"),
-        (board(24, "16:02", "16:26", "Liverpool Street", zone="GMT", route="73", stop="Stoke Newington"),
+        (board(24, "16:02", "16:26", "Liverpool Street", zone="GMT", route="73", stop="Stoke Newington", arr="16:27"),
          "London: buses at a stop\n(the 73 is next)"),
         (board(12, "11:03", "11:15", "Harvard", stop="Mass Ave @ Beacon"), "Boston bus 1\nto Harvard"),
         (qr_screen("http://192.168.1.42/", "SETUP"), "No stop yet: pick it\non the settings page"),
@@ -287,7 +293,7 @@ def main(out_dir, logo_png=None):
         (board(12, "7:41", "7:53", "Penn Station", zone="EDT", stop="Woodmere", arr="8:31"), "LIRR, Woodmere\n(summer: EDT)"),
         (board(18, "8:02", "8:20", "South Station", stop="Needham Center", arr="8:57"), "MBTA, Needham Center"),
         (board(7, "6:58", "7:05", "New York Penn Station", live=False, stop="Princeton Junction", arr="8:14"),
-         "NJ Transit, Princeton Jct\n(timetable; scrolls)"),
+         "NJ Transit, Princeton Jct\n(timetable)"),
         (board(26, "9:27", "9:53", "Grand Central", live=False, arr="10:32"), "Metro-North, timetable only\n(live feed down)"),
     ], out_dir / "round-railroads.png")
     sheet(([(logo(logo_png), "Power on")] if logo_png else []) + [

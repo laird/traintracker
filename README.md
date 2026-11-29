@@ -65,7 +65,9 @@ The time and the train are written around the edge of the screen:
   * where it goes;
   * when it gets there, if known.
 
-  Text too long for the edge scrolls slowly along it.
+  The trip uses the whole rim except the clock's arc at the top: short
+  trips sit centered at the bottom, long ones wrap up both sides (about 45
+  characters). Anything longer still scrolls slowly along it.
 
 ![A long trip scrolling along the rim](docs/round-scrolling.gif)
 

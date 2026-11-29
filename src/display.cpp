@@ -127,6 +127,7 @@ struct Marquee {
   uint16_t fg, bg;
   int lastOffset;
   int8_t rim;  // 0 = a straight line; kRimTop / kRimBottom = along the round screen's edge
+  float from, to;  // rim: the arc it may use, in degrees (see drawRim)
 };
 void drawRimFrame(Marquee& m, int offset);
 Marquee gMarquee[4];
@@ -207,8 +208,10 @@ const int8_t kRimTop = 1, kRimBottom = 2;
 const float kRimR = 71.5f;                  // radius of the letters' middle line
 const int kRimInner = 63, kRimOuter = 81;   // the band they occupy
 // Arcs, in degrees clockwise from 3 o'clock (y points down).
-const float kTopFrom = 205, kTopTo = 335;    // about 10 o'clock .. 2 o'clock
-const float kBotFrom = 165, kBotTo = 15;     // about 8:30 .. 3:30 (right to left = reading order)
+// The top line takes only the arc it needs, centered at 12 o'clock; the bottom
+// line gets the rest of the circle (down one side, along the bottom and up the
+// other), so long station names fit. Short text stays centered at 6 o'clock.
+const float kRimGap = 7;  // degrees left empty between the two lines
 const char kMark = '\x01';  // stands for the live / timetable / offline mark
 int gRimMark = 0;           // 0 = live (dot), 1 = timetable (ring), 2 = offline (cross)
 
@@ -216,10 +219,7 @@ int gRimMark = 0;           // 0 = live (dot), 1 = timetable (ring), 2 = offline
 TFT_eSprite gGlyph(&tft);
 bool gGlyphOk = false;
 
-float rimArcLen(int8_t rim) {
-  float deg = rim == kRimTop ? kTopTo - kTopFrom : kBotFrom - kBotTo;
-  return kRimR * deg * (float)M_PI / 180;
-}
+float rimArcLen(const Marquee& m) { return kRimR * fabsf(m.to - m.from) * (float)M_PI / 180; }
 
 int glyphWidth(char c) { return c == kMark ? 10 : g().textWidth(String(c).c_str(), 2); }
 int rimTextWidth(const char* s) {
@@ -268,9 +268,9 @@ void stampRotated(int x, int y, float rad, uint16_t key, uint16_t fg) {
 void drawRimFrame(Marquee& m, int offset) {
   TFT_eSPI& d = g();
   bool top = m.rim == kRimTop;
-  float from = top ? kTopFrom : kBotFrom, to = top ? kTopTo : kBotTo;
+  float from = m.from, to = m.to;
   fillRimBand(from, to, m.bg);
-  float len = rimArcLen(m.rim);
+  float len = rimArcLen(m);
   // Short text is centered on its arc; long text starts at its beginning.
   float s = m.textW < len ? (len - m.textW) / 2 : -offset;
   int cx = d.width() / 2;
@@ -302,9 +302,10 @@ void drawRimFrame(Marquee& m, int offset) {
   m.lastOffset = offset;
 }
 
-// Write `text` along the top or bottom edge (scrolling if it doesn't fit).
+// Write `text` along the top (arc from..to, clockwise) or bottom (from..to,
+// counterclockwise) edge, scrolling if it doesn't fit.
 // Without the off-screen canvas, falls back to a straight line near that edge.
-void drawRim(int8_t rim, const char* text, uint16_t fg, uint16_t bg) {
+void drawRim(int8_t rim, const char* text, uint16_t fg, uint16_t bg, float from, float to) {
   TFT_eSPI& d = g();
   if (!haveCanvas || !gGlyphOk) {
     String flat = text;
@@ -319,17 +320,20 @@ void drawRim(int8_t rim, const char* text, uint16_t fg, uint16_t bg) {
   Marquee& m = gNumMarquees < 4 ? gMarquee[gNumMarquees] : tmp;
   snprintf(m.text, sizeof m.text, "%s", text);
   m.rim = rim;
+  m.from = from;
+  m.to = to;
   m.font = 2;
   m.fg = fg;
   m.bg = bg;
   m.textW = rimTextWidth(m.text);
-  m.w = (int)rimArcLen(rim);
+  m.w = (int)rimArcLen(m);
   if (m.textW > m.w && &m != &tmp) gNumMarquees++;  // scrolls
   drawRimFrame(m, 0);
 }
 #else
 void drawRimFrame(Marquee&, int) {}
-void drawRim(int8_t, const char*, uint16_t, uint16_t) {}
+int rimTextWidth(const char* s) { return g().textWidth(s, 2); }
+void drawRim(int8_t, const char*, uint16_t, uint16_t, float, float) {}
 #endif
 
 bool gClock24 = false;  // the city's habit: 16:05 (London) or 4:05 PM (New York)
@@ -472,7 +476,11 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   if (t.live && t.bus()) snprintf(buf + n, sizeof buf - n, "  BUS");
   else if (isLate(t, v.settings->timing)) snprintf(buf + n, sizeof buf - n, "  +%d late", t.lateMinutes());
   else if (t.live && t.track[0]) snprintf(buf + n, sizeof buf - n, "  %s %s", v.trackWord, t.track);
-  drawRim(kRimTop, buf, bandFg, bandBg);
+  // Its arc: just wide enough (at least 10 o'clock to 2), centered at 12.
+  float half = rimTextWidth(buf) / kRimR * 90 / (float)M_PI + 2;
+  if (half < 30) half = 30;
+  if (half > 100) half = 100;
+  drawRim(kRimTop, buf, bandFg, bandBg, 270 - half, 270 + half);
 
   // Minutes (font 8: digits only), or h:mm (font 7) when far off.
   if (whole < 100) snprintf(buf, sizeof buf, "%d", whole);
@@ -486,7 +494,8 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   // coming, the next one instead.
   bool offerNext = isRed(whole, v.settings->timing) && v.count > 1;
   describeTrip(v, offerNext ? v.trains[1] : t, offerNext ? "Next " : "", buf, sizeof buf);
-  drawRim(kRimBottom, buf, bandFg, bandBg);
+  // Everything else, reading from the upper left, down, along the bottom and up the right.
+  drawRim(kRimBottom, buf, bandFg, bandBg, 270 - half - kRimGap, -90 + half + kRimGap);
 }
 
 void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
