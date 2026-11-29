@@ -21,6 +21,29 @@ void put32(uint8_t* p, uint32_t v) {
 size_t roundUp(size_t v) { return (v + kSector - 1) / kSector * kSector; }
 }  // namespace
 
+uint32_t timetableValidUntil(const NetData* net) { return net && net->numDates ? net->dates[net->numDates - 1].date : 0; }
+
+int daysBetween(uint32_t a, uint32_t b) {
+  auto days = [](uint32_t ymd) {  // days since 1970-01-01 (civil calendar)
+    int64_t y = ymd / 10000, m = ymd / 100 % 100, d = ymd % 100;
+    y -= m <= 2;
+    int64_t era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400;
+    int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  };
+  return (int)(days(b) - days(a));
+}
+
+bool TimetableSync::renewalDue(const char* cityKey, uint32_t today, int renewDays) {
+  for (int i = 0; i < numProviders(); i++) {
+    Provider& p = providerAt(i);
+    if (strcmp(p.cityKey(), cityKey) || !p.needsTimetable()) continue;
+    uint32_t until = timetableValidUntil(p.timetable());
+    if (!until || daysBetween(today, until) < renewDays) return true;
+  }
+  return false;
+}
+
 bool TimetableSync::readDirectory(Entry* entries, int* n) {
   *n = 0;
   uint8_t d[12 + kMaxEntries * 20];

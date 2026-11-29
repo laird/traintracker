@@ -160,6 +160,24 @@ void test_corrupted_flash_is_ignored() {
   TEST_ASSERT_EQUAL(newer, agencyByKey("mbta")->version);
 }
 
+void test_used_until_it_expires() {
+  TEST_ASSERT_EQUAL(1, daysBetween(20261231, 20270101));
+  TEST_ASSERT_EQUAL(-59, daysBetween(20270301, 20270101));
+  TEST_ASSERT_EQUAL(366, daysBetween(20280101, 20290101));  // leap year
+  uint32_t mbtaUntil = timetableValidUntil(agencyByKey("mbta"));
+  uint32_t nycUntil = timetableValidUntil(agencyByKey("lirr"));  // the earliest-ending NYC railroad here
+  TEST_ASSERT_GREATER_THAN(20261200, mbtaUntil);
+  // Well before the end: keep using it.
+  TEST_ASSERT_FALSE(TimetableSync::renewalDue("bos", 20261129, 3));
+  // Within 3 days of the end, or past it: time for the new one.
+  TEST_ASSERT_TRUE(TimetableSync::renewalDue("bos", mbtaUntil - 1, 3));
+  TEST_ASSERT_TRUE(TimetableSync::renewalDue("bos", 20270601, 3));
+  TEST_ASSERT_FALSE(TimetableSync::renewalDue("nyc", 20261129, 3));
+  TEST_ASSERT_TRUE(TimetableSync::renewalDue("nyc", nycUntil, 3));
+  // London has no timetables to renew.
+  TEST_ASSERT_FALSE(TimetableSync::renewalDue("lon", 20990101, 3));
+}
+
 void setUp() {}
 void tearDown() { clearDownloadedNets(); }
 
@@ -170,5 +188,6 @@ int main() {
   RUN_TEST(test_not_newer_than_builtin_is_skipped);
   RUN_TEST(test_bad_downloads_change_nothing_usable);
   RUN_TEST(test_corrupted_flash_is_ignored);
+  RUN_TEST(test_used_until_it_expires);
   return UNITY_END();
 }

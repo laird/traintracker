@@ -28,6 +28,11 @@ class FlashArea {
   virtual void unmap() = 0;
 };
 
+// The last day a timetable covers (YYYYMMDD), 0 if none.
+uint32_t timetableValidUntil(const NetData* net);
+// Days from a to b (YYYYMMDD dates), negative if b is earlier.
+int daysBetween(uint32_t a, uint32_t b);
+
 struct SyncResult {
   bool ok = false;           // index read and everything needed is current
   int downloaded = 0;        // timetables written this time
@@ -45,6 +50,11 @@ class TimetableSync {
   SyncResult sync(const char* cityKey, Fetcher& f);
   // Version stored (and loadable) for a key; 0 = none, or damaged.
   uint32_t storedVersion(const char* key) const;
+
+  // Each timetable is valid through its last service date. A city needs new
+  // ones when any of its railroads has none, or its timetable ends within
+  // renewDays of today (YYYYMMDD). Until then the current ones are used.
+  static bool renewalDue(const char* cityKey, uint32_t today, int renewDays);
 
  private:
   struct Entry {

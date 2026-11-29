@@ -11,8 +11,9 @@
 #ifndef TIMETABLE_URL
 #define TIMETABLE_URL "https://github.com/laird/traintracker/releases/download/timetables/"
 #endif
-#ifndef TIMETABLE_CHECK_DAYS
-#define TIMETABLE_CHECK_DAYS 7
+// A timetable is used until it ends; this many days before, the new one is fetched.
+#ifndef TIMETABLE_RENEW_DAYS
+#define TIMETABLE_RENEW_DAYS 3
 #endif
 
 // How often to refresh live data, and how long it stays trustworthy.
@@ -31,7 +32,9 @@
 #define SETUP_AP_PREFIX "TT"
 #endif
 
-// Name on the home network: http://traintracker.local/ opens the settings page.
+// Name on the home network (zeroconf/mDNS): "traintracker-XXX" (XXX as in the
+// setup Wi-Fi name), so http://traintracker-xxx.local/ opens the settings page
+// and several trackers in one home don't clash.
 #ifndef MDNS_NAME
 #define MDNS_NAME "traintracker"
 #endif
@@ -55,4 +58,37 @@
 // demo; use 0x08 if red and blue come out swapped on your panel.
 #ifndef GC9D01_MADCTL
 #define GC9D01_MADCTL 0x00
+#endif
+
+// Firmware updates. Each release publishes manifest.json (version, and per
+// board the image's URL, size and SHA-256); the tracker checks it daily and
+// installs newer firmware at night (OTA_INSTALL_FROM..OTA_INSTALL_TO, local
+// time), or right away from the setup page. See src/ota_device.cpp.
+#ifndef FW_VERSION
+#define FW_VERSION "dev"  // CI sets the release tag, e.g. -D FW_VERSION=\"v1.3.0\"
+#endif
+#ifndef OTA_MANIFEST_URL
+#define OTA_MANIFEST_URL "https://github.com/laird/traintracker/releases/latest/download/manifest.json"
+#endif
+#ifndef OTA_INSTALL_FROM
+#define OTA_INSTALL_FROM 2
+#endif
+#ifndef OTA_INSTALL_TO
+#define OTA_INSTALL_TO 4
+#endif
+// New firmware must reach the internet within this long of its first boot,
+// or the tracker goes back to the previous firmware.
+#ifndef OTA_PROVE_WITHIN_S
+#define OTA_PROVE_WITHIN_S 900
+#endif
+
+// Which release image this build is (the manifest's "boards" key).
+#if defined(BOARD_C3_ROUND)
+#define FW_BOARD "c3round"
+#elif defined(BOARD_CYD)
+#define FW_BOARD "cyd"
+#elif defined(BOARD_TDISPLAY)
+#define FW_BOARD "tdisplay"
+#else
+#define FW_BOARD "unknown"
 #endif

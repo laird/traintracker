@@ -8,8 +8,10 @@
 #include "config.h"
 #include "feed.h"
 #include "network.h"
+#include "ota_device.h"
 #include "provider.h"
 #include "settings.h"
+#include "timetable_sync.h"
 #include "store.h"
 
 namespace {
@@ -21,6 +23,7 @@ bool gSetupMode = false;
 bool gRunning = false;
 bool gSaved = false;
 const IPAddress kApIp(192, 168, 4, 1);
+char gHostName[32] = MDNS_NAME;
 
 const char kLogo[] PROGMEM = R"SVG(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" >
   <title>Train Tracker</title>
@@ -110,7 +113,11 @@ button.link{background:none;color:var(--accent);width:auto;padding:4px 0;font-we
 <div class="hint" id="summary"></div>
 </fieldset>
 <button type="submit">Save</button>
-</form></main>
+</form>
+<fieldset id="fw" style="display:none"><legend>Firmware</legend>
+<div class="hint" style="margin-top:0" id="fwtext"></div>
+<button type="button" class="link" id="fwgo" style="display:none">Update now</button>
+</fieldset></main>
 <script>
 const $=id=>document.getElementById(id);let D,S,first=true;
 function opt(sel,v,t,on){const o=document.createElement('option');o.value=v;o.textContent=t;if(on)o.selected=true;sel.appendChild(o);return o}
@@ -126,7 +133,8 @@ function city(){const c=$('city').value,ps=D.providers.filter(p=>p.city===c);pic
  ['results','choices','choiceslabel'].forEach(id=>$(id).style.display='none');$('found').textContent='';creds(null);
  $('q').placeholder=ps.map(p=>p.search).filter(x=>x).join(' / ');
  $('qhint').textContent='Searches '+ps.map(p=>p.name).join(', ')+'.'+(D.online?'':' Without internet yet, only built-in timetables can be searched: save your Wi-Fi first to search the rest.');
- const cur=c===D.cfg.city&&D.cfg.stop;$('current').textContent=cur?'Now: '+D.cfg.summary+'. Search to change it.':''}
+ const cur=c===D.cfg.city&&D.cfg.stop;const p=prov(D.cfg.agency),v=p&&p.validUntil?String(p.validUntil):'';
+ $('current').textContent=cur?'Now: '+D.cfg.summary+'.'+(v?' Timetable valid until '+v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6)+' (renewed automatically).':'')+' Search to change it.':''}
 function creds(p){const box=$('creds');box.innerHTML='';if(!p)return;
  p.creds.forEach(f=>{const l=document.createElement('label');l.textContent=f.label;const i=document.createElement('input');
   i.name=f.key;i.autocomplete='off';i.maxLength=63;if(f.secret){i.type='password';if(f.has)i.placeholder='(unchanged)'}else i.value=f.value||'';
@@ -157,8 +165,14 @@ function legend(){const v=id=>Math.max(0,parseInt($(id).value)||0);
   'while a train is red the screen names the next one. '+(lr?'A yellow ring means a train is '+lr+'+ minutes late.':'No late-train ring.')}
 fetch('/api/config').then(r=>r.json()).then(d=>{D=d;const c=d.cfg;
  d.cities.forEach(x=>opt($('city'),x[0],x[1],x[0]===c.city));city();if(c.agency)creds(prov(c.agency));
- $('tl').value=c.tooLate;$('lf').value=c.leaveFrom;$('lt').value=c.leaveTo;$('gr').value=c.getReady;$('lr').value=c.lateRing;legend();nets(d.networks,c.ssid);
+ $('tl').value=c.tooLate;$('lf').value=c.leaveFrom;$('lt').value=c.leaveTo;$('gr').value=c.getReady;$('lr').value=c.lateRing;legend();nets(d.networks,c.ssid);fw(d.fw);
  if(!d.networks.length)$('rescan').click()});  // first scan may still be running
+function fw(f){if(!f)return;$('fw').style.display='block';
+ $('fwtext').textContent='Version '+f.version+'. '+(f.status?f.status[0].toUpperCase()+f.status.slice(1)+'. ':'')+
+  'Updates install automatically at night; if one ever fails, the tracker goes back to the version it had.';
+ $('fwgo').style.display=f.available?'inline':'none';$('fwgo').textContent='Update to '+f.available+' now'}
+$('fwgo').onclick=()=>{$('fwgo').textContent='Updating: the screen shows progress, then restarts...';
+ fetch('/api/update',{method:'POST'})};
 $('net').onchange=pickNet;
 ['tl','lf','lt','gr','lr'].forEach(id=>$(id).oninput=legend);
 $('rescan').onclick=()=>{const was=$('net').value,typed=$('ssid').value;$('rescan').textContent='Scanning...';
@@ -254,7 +268,9 @@ void handleConfig() {
   for (int i = 0; i < numProviders(); i++) {
     Provider& p = providerAt(i);
     if (i) out += ',';
-    out += "{\"key\":\"" + String(p.key()) + "\",\"name\":\"" + jsonEscape(p.name()) + "\",\"city\":\"" + p.cityKey() +
+    out += "{\"key\":\"" + String(p.key()) + "\",\"validUntil\":" +
+           String(p.needsTimetable() ? timetableValidUntil(p.timetable()) : 0) + ",\"name\":\"" + jsonEscape(p.name()) +
+           "\",\"city\":\"" + p.cityKey() +
            "\",\"timetable\":" + (p.timetable() ? "true" : "false") + ",\"search\":\"" +
            jsonEscape(p.searchHint() ? p.searchHint() : "") + "\",\"creds\":[";
     // Login/key fields for this provider only; secrets are never sent back.
@@ -272,6 +288,8 @@ void handleConfig() {
     out += "]}";
   }
   out += "],\"online\":" + String(WiFi.status() == WL_CONNECTED ? "true" : "false") +
+         ",\"fw\":{\"version\":\"" + jsonEscape(otaVersion()) + "\",\"available\":\"" +
+         jsonEscape(otaAvailable()) + "\",\"status\":\"" + jsonEscape(otaStatus()) + "\"}" +
          ",\"networks\":" + networksJson() + "}";
   server.send(200, "application/json", out);
 }
@@ -376,7 +394,7 @@ void handleSave() {
               "<meta name=viewport content='width=device-width,initial-scale=1'>"
               "<div style='font:18px/1.5 system-ui;max-width:420px;margin:40px auto;padding:0 16px'>"
               "<h2>Saved</h2><p>The tracker is restarting and joining <b>" + name +
-              "</b>.</p><p>Later, change these settings at <b>http://" MDNS_NAME ".local/</b> "
+              "</b>.</p><p>Later, change these settings at <b>http://" + String(gHostName) + ".local/</b> "
               "from a device on the same Wi-Fi.</p></div>");
 }
 
@@ -409,7 +427,14 @@ void portalBegin(Settings& settings, bool setupMode, const char* apSsid, const c
                           "/connecttest.txt", "/ncsi.txt", "/redirect", "/fwlink", "/canonical.html"})
       server.on(p, redirectToPortal);
   } else {
-    if (MDNS.begin(MDNS_NAME)) MDNS.addService("http", "tcp", 80);
+    // Zeroconf: http://<name>.local/, and listed as a web service by network browsers.
+    if (MDNS.begin(gHostName)) {
+      String instance = String("Train Tracker (") + gHostName + ")";
+      MDNS.setInstanceName(instance);
+      MDNS.addService("http", "tcp", 80);
+      MDNS.addServiceTxt("http", "tcp", "path", "/");
+      MDNS.addServiceTxt("http", "tcp", "product", "traintracker");
+    }
   }
   server.on("/", HTTP_GET, handleRoot);
   server.on("/logo.svg", HTTP_GET, handleLogo);
@@ -418,6 +443,10 @@ void portalBegin(Settings& settings, bool setupMode, const char* apSsid, const c
   server.on("/api/options", HTTP_GET, handleOptions);
   server.on("/api/scan", HTTP_GET, handleScan);
   server.on("/save", HTTP_POST, handleSave);
+  server.on("/api/update", HTTP_POST, [] {
+    otaRequestInstall();
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
   server.onNotFound(handleNotFound);
   server.begin();
   gRunning = true;
@@ -440,5 +469,7 @@ void portalEnd() {
 }
 
 bool portalSaved() { return gSaved; }
+
+void portalSetHostName(const char* name) { snprintf(gHostName, sizeof gHostName, "%s", name); }
 
 int portalSetupClients() { return gSetupMode ? WiFi.softAPgetStationNum() : 0; }

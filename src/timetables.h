@@ -9,6 +9,9 @@ int timetablesBegin();
 // Does this city have railroads whose timetables can be downloaded?
 bool cityHasTimetables(const char* cityKey);
 
+// Are any of the city's timetables missing or about to run out (today: YYYYMMDD)?
+bool timetablesRenewalDue(const char* cityKey, uint32_t today);
+
 // Bring the city's timetables up to date now (blocking: seconds to a minute).
 // Returns true if everything needed is current.
 bool timetablesUpdate(const char* cityKey, Fetcher& f, char* status, size_t cap);

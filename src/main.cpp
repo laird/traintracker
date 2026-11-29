@@ -17,6 +17,7 @@
 #include "display.h"
 #include "feed.h"
 #include "network.h"
+#include "ota_device.h"
 #include "portal.h"
 #include "settings.h"
 #include "store.h"
@@ -37,6 +38,7 @@ bool gFetchedOnce = false;
 uint32_t gScreenKey = 0;      // hash of what is on screen; redraw when it changes
 uint32_t gInfoUntil = 0;      // showing the info screen until this millis()
 char gApSsid[32], gApPassword[16];
+char gHostName[32];  // zeroconf name: traintracker-a2b(.local)
 
 bool timeValid() { return time(nullptr) > 1700000000; }
 
@@ -49,6 +51,7 @@ void startConnecting() {
   gMode = Mode::Connecting;
   gModeSince = millis();
   gScreenKey = 0;
+  WiFi.setHostname(gHostName);  // the name routers show (must precede WiFi.mode)
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(gSettings.ssid, gSettings.password);
@@ -73,7 +76,7 @@ void startRunning() {
   gFetchedOnce = false;
   portalBegin(gSettings, false, nullptr, nullptr);
   Serial.printf("wifi: %s, settings at http://%s.local/ or http://%s/\n", WiFi.localIP().toString().c_str(),
-                MDNS_NAME, WiFi.localIP().toString().c_str());
+                gHostName, WiFi.localIP().toString().c_str());
 }
 
 // ---------------------------------------------------------------- screens
@@ -91,7 +94,7 @@ void drawSetupScreen() {
     snprintf(net, sizeof net, "Wi-Fi: %s", gApSsid);
     snprintf(pw, sizeof pw, "Password: %s", gApPassword);
     const char* lines[] = {"Scan with your phone", "camera to join:", net, pw};
-    displayQr(qr, "SETUP", lines, 4);
+    displayQr(qr, "WIFI", lines, 4);
   } else {
     // Step 2: most phones open the page by themselves; this QR is the backup.
     const char* lines[] = {"If the page didn't", "open, scan this or go to", "http://192.168.4.1"};
@@ -131,7 +134,9 @@ void drawInfoScreen() {
   }
   if (WiFi.status() == WL_CONNECTED) snprintf(ip, sizeof ip, "%s", WiFi.localIP().toString().c_str());
   else snprintf(ip, sizeof ip, "No Wi-Fi");
-  const char* lines[] = {stopName(), line, gProvider->name(), MDNS_NAME ".local", ip};
+  char host[40];
+  snprintf(host, sizeof host, "%s.local", gHostName);
+  const char* lines[] = {stopName(), line, gProvider->name(), host, ip};
   displayInfo(lines, 5);
 }
 
@@ -143,7 +148,9 @@ bool drawPickStopScreen() {
   snprintf(url, sizeof url, "http://%s/", WiFi.localIP().toString().c_str());
   uint32_t key = hashMix(0x570Bu, (uint32_t)WiFi.localIP());
   if (key != gScreenKey) {
-    const char* lines[] = {"Choose your stop:", "scan, or open", MDNS_NAME ".local"};
+    char host[40];
+    snprintf(host, sizeof host, "%s.local", gHostName);
+    const char* lines[] = {"Choose your stop:", "scan, or open", host};
     displayQr(url, "SETUP", lines, 3);
     gScreenKey = key;
   }
@@ -210,20 +217,29 @@ void drawRunningScreen() {
   }
 }
 
-// Railroad timetables: check the published ones at start-up and then every
-// TIMETABLE_CHECK_DAYS (hourly retries after a failure).
+// Railroad timetables are used until they run out. Once a day, check whether
+// any is missing or ends within TIMETABLE_RENEW_DAYS; only then download
+// (hourly retries while that keeps failing).
 void maybeUpdateTimetables() {
-  static uint32_t lastTry = 0;
-  static bool tried = false, ok = false;
+  static uint32_t lastCheck = 0;
+  static bool checked = false, failing = false;
   if (WiFi.status() != WL_CONNECTED || !timeValid() || !cityHasTimetables(gSettings.city)) return;
-  uint32_t wait = ok ? TIMETABLE_CHECK_DAYS * 86400000UL : 3600000UL;
-  if (tried && millis() - lastTry < wait) return;
-  tried = true;
-  lastTry = millis();
+  uint32_t wait = failing ? 3600000UL : 86400000UL;
+  if (checked && millis() - lastCheck < wait) return;
+  checked = true;
+  lastCheck = millis();
+  time_t now = time(nullptr);
+  struct tm lt;
+  localtime_r(&now, &lt);
+  uint32_t today = (lt.tm_year + 1900) * 10000 + (lt.tm_mon + 1) * 100 + lt.tm_mday;
+  if (!timetablesRenewalDue(gSettings.city, today)) {
+    failing = false;
+    return;
+  }
   // Only show it when something is waiting on it; otherwise update quietly.
   if (!gProvider) displayMessage("Timetables", "Downloading...");
   char status[48];
-  ok = timetablesUpdate(gSettings.city, deviceFetcher(), status, sizeof status);
+  failing = !timetablesUpdate(gSettings.city, deviceFetcher(), status, sizeof status);
   resolveStop();  // the tables may have been replaced
   gScreenKey = 0;
 }
@@ -267,6 +283,7 @@ void setup() {
   displayLogo("Train Tracker");
   uint32_t logoShown = millis();
   loadSettings(gSettings);
+  otaBegin();         // new firmware? it stays on probation until it gets online
   timetablesBegin();  // downloaded timetables, kept in flash across power-off
   resolveStop();
   const City* city = cityByKey(gSettings.city);
@@ -279,6 +296,8 @@ void setup() {
   uint8_t mac[6];
   WiFi.macAddress(mac);
   snprintf(gApSsid, sizeof gApSsid, SETUP_AP_PREFIX "-%03X", ((mac[4] << 8) | mac[5]) & 0xFFF);
+  snprintf(gHostName, sizeof gHostName, MDNS_NAME "-%03x", ((mac[4] << 8) | mac[5]) & 0xFFF);
+  portalSetHostName(gHostName);
   snprintf(gApPassword, sizeof gApPassword, "%08lx", (unsigned long)esp_random());
 
   while (millis() - logoShown < 1500) delay(10);  // let the logo be seen
@@ -296,6 +315,9 @@ void loop() {
     delay(1500);  // let the browser receive the response
     ESP.restart();
   }
+
+  otaLoop(gMode == Mode::Running && WiFi.status() == WL_CONNECTED && timeValid(),
+          gMode == Mode::Setup && portalSetupClients() > 0);
 
   switch (gMode) {
     case Mode::Setup:
@@ -317,7 +339,8 @@ void loop() {
           (!gFetchedOnce || millis() - gLastFetchMs >= FETCH_INTERVAL_S * 1000UL)) {
         gFetchedOnce = true;
         gLastFetchMs = millis();
-        if (!fetchLive(gSettings, gLive) && gLive.error[0] == 0)
+        if (fetchLive(gSettings, gLive)) otaConfirm();  // real data on screen: this firmware works
+        else if (gLive.error[0] == 0)
           gLastFetchMs = millis() - FETCH_INTERVAL_S * 1000UL;  // clock was just set: refetch now
       }
       if (gInfoUntil && (int32_t)(millis() - gInfoUntil) < 0) break;

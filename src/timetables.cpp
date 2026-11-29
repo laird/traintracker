@@ -64,6 +64,10 @@ bool cityHasTimetables(const char* cityKey) {
   return false;
 }
 
+bool timetablesRenewalDue(const char* cityKey, uint32_t today) {
+  return TimetableSync::renewalDue(cityKey, today, TIMETABLE_RENEW_DAYS);
+}
+
 bool timetablesUpdate(const char* cityKey, Fetcher& f, char* status, size_t cap) {
   if (!gSync) {
     snprintf(status, cap, "no storage");
