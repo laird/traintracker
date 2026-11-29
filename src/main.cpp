@@ -126,7 +126,7 @@ void drawRunningScreen() {
   // horizon, so canceled trains (absent from the feed) are not resurrected.
   Departure trains[3];
   int count = 0;
-  time_t cutoff = now + gSettings.minMinutes * 60;
+  time_t cutoff = now + gSettings.timing.tooLate * 60;
   bool liveFresh = gLive.count > 0 && now - gLive.fetchedAt <= LIVE_MAX_AGE_S;
   time_t schedFrom = cutoff;
   if (liveFresh) {

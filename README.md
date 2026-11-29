@@ -6,25 +6,29 @@ A small ESP32 display that shows **the next commuter train from your
 station**. The whole screen changes color with the time left before it
 leaves:
 
-| Minutes left | Color | Says |
+| Minutes left (defaults) | Color | Says |
 |---|---|---|
-| 10 or less | **red** | Run! (too late to walk it) |
+| under 5 | (skipped: the next train is shown) | |
+| 5 – 10 | **red** | Run! (and names the next train) |
 | 11 – 15 | **green** | Leave now |
 | 16 – 20 | blue | Get ready |
 | more | deeper blue | Relax |
 
-A **yellow ring** means the train is running late, or a bus is replacing it.
+A **yellow ring** means the train is 2 or more minutes late, or a bus is
+replacing it.
 
-**It shows one train: the next one you can still take.**
-* **Too late:** a train leaving in under 5 minutes (adjustable) is skipped,
-  and the screen moves on to the next one.
-* **Red:** you'd have to hurry. The bottom line names the next train,
-  `Next 9:47`, so you can choose between running and relaxing.
+**Every one of these minute values is yours to set** on the setup page:
+* **Best time to leave:** from 11 to 15 minutes before the train (green).
+* **Too late under:** 5 minutes; those trains are skipped.
+* **"Get ready" starting at:** 20 minutes.
+* **Yellow ring if late by:** 2 minutes (0 turns it off).
 
-![Two trains close together](docs/round-two-trains.png)
+A timeline on the page shows the result as you type:
+
+<img src="docs/setup-timing.png" alt="The timing settings with their timeline" width="320">
 
 The color follows the whole minutes on screen, so the number and the color
-always agree. Both limits can be changed on the setup page.
+always agree.
 
 **Railroads:**
 
@@ -78,7 +82,7 @@ aboard and Delayed (MBTA).
 * **Delays:** the countdown and its color always use the expected
   departure time, so "Leave now" stays right. A train 2 or more minutes late
   gets the **yellow ring**, and the bottom line reads `9:27 +5 late`. The
-  railroads count a train 1 minute late as on time, so it gets no ring.
+  2-minute threshold is a setting, and 0 turns the ring off.
 * **Buses:** the yellow ring and `9:22 BUS`.
 * **Departed or cancelled:** dropped, and the next train is shown.
 
@@ -103,8 +107,11 @@ aboard and Delayed (MBTA).
    * the **direction**, labeled with where trains actually go, such as
      "Toward NYC: to Grand Central" or "Away: to Croton-Harmon,
      Poughkeepsie"
-   * the **color limits**: red at or under (10) and green up to (15)
-   * **too late under** (5): trains leaving sooner than this are skipped
+   * **when to leave:**
+     * the best time to leave, from–to minutes before the train
+     * when it's too late
+     * when to "get ready"
+     * how late a train must be for the yellow ring
 4. **Tap Save.** The tracker restarts, joins your Wi-Fi and starts counting
    down.
 

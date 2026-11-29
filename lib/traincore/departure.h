@@ -26,7 +26,8 @@ struct Departure {
   char track[4] = {0};    // platform track, if announced
   char status[16] = {0};  // railroad's own status: "On-Time", "Late", "Bus", "All aboard" ...
 
-  bool late() const { return delaySec >= 120; }  // 1 min late still counts as on time
+  // At least `minutes` behind schedule (0 = never counts as late).
+  bool lateBy(int minutes) const { return minutes > 0 && delaySec >= minutes * 60 - 30; }
   int lateMinutes() const { return (int)((delaySec + 30) / 60); }
   bool bus() const { return status[0] == 'B' && status[1] == 'u' && status[2] == 's'; }
 };

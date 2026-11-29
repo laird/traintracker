@@ -215,8 +215,9 @@ void drawQr(const char* text, int x, int y, int size) {
   esp_qrcode_generate(&cfg, text);
 }
 
-// Late (>= 2 min) or replaced by a bus: worth a glance from across the room.
-bool disrupted(const Departure& t) { return t.live && (t.late() || t.bus()); }
+// Late (by the user's threshold) or replaced by a bus: worth a glance from across the room.
+bool isLate(const Departure& t, const Timing& tm) { return t.live && t.lateBy(tm.lateRing); }
+bool disrupted(const Departure& t, const Timing& tm) { return isLate(t, tm) || (t.live && t.bus()); }
 const uint16_t kYellow = 0xFEA0;  // RGB(255, 214, 0): not one of the band colors
 
 // ------------------------------------------------------------- main screen
@@ -227,7 +228,7 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   const int W = d.width(), cx = W / 2;
   char buf[48], clock[16];
 
-  if (disrupted(t)) {
+  if (disrupted(t, v.settings->timing)) {
     // Yellow ring, 6 px, around the edge: the train is late (or a bus).
     d.fillScreen(kYellow);
     d.fillSmoothCircle(cx, cx, cx - 7, bg, kYellow);
@@ -256,15 +257,15 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   else snprintf(buf, sizeof buf, "%d:%02d", whole / 60, whole % 60);
   d.drawString(buf, cx, 66, whole < 100 ? 8 : 7);
 
-  drawFit(urgencyShortMessage(whole, v.settings->bands), cx, 118, 4, widthFor(118, 22));
+  drawFit(urgencyShortMessage(whole, v.settings->timing), cx, 118, 4, widthFor(118, 22));
 
   // Departure time (already the delayed time for live trains), then what's
   // wrong, or the track once announced, or where the train goes.
   fmtClock((time_t)t.dep, clock, sizeof clock, false);
   // Red means "only if you hurry": offer the next train instead of details.
-  bool offerNext = whole <= v.settings->bands.red && v.count > 1;
+  bool offerNext = isRed(whole, v.settings->timing) && v.count > 1;
   if (t.live && t.bus()) snprintf(buf, sizeof buf, "%s BUS", clock);
-  else if (t.live && t.late()) snprintf(buf, sizeof buf, "%s +%d late", clock, t.lateMinutes());
+  else if (isLate(t, v.settings->timing)) snprintf(buf, sizeof buf, "%s +%d late", clock, t.lateMinutes());
   else if (offerNext) {
     char next[16];
     fmtClock((time_t)v.trains[1].dep, next, sizeof next, false);
@@ -273,7 +274,7 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   else if (t.live && t.track[0]) snprintf(buf, sizeof buf, "%s Trk %s", clock, t.track);
   else snprintf(buf, sizeof buf, "%s %s", clock, destName(t));
   // A long destination: show it alone (the countdown already says when).
-  if (d.textWidth(buf, 2) > widthFor(138, 14) && !offerNext && !(t.live && (t.bus() || t.late() || t.track[0])))
+  if (d.textWidth(buf, 2) > widthFor(138, 14) && !offerNext && !(t.live && (t.bus() || isLate(t, v.settings->timing) || t.track[0])))
     snprintf(buf, sizeof buf, "to %s", destName(t));
   drawFit(buf, cx, 138, 2, widthFor(138, 14));
 }
@@ -286,7 +287,7 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   char buf[64], t1[16], t2[16];
 
   d.fillScreen(bg);
-  if (disrupted(t))
+  if (disrupted(t, v.settings->timing))
     for (int i = 0; i < 5; i++) d.drawRect(i, i, W - 2 * i, H - 2 * i, kYellow);
   d.setTextColor(fg, bg);
 
@@ -322,14 +323,14 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
 
   // Coaching message.
   d.setTextDatum(MC_DATUM);
-  drawFit(urgencyMessage(whole, v.settings->bands), W / 2, small ? 86 : 162, 4, W - 8);
+  drawFit(urgencyMessage(whole, v.settings->timing), W / 2, small ? 86 : 162, 4, W - 8);
 
   // Departure and where the train goes.
   fmtClock((time_t)t.dep, t1, sizeof t1, true);
   if (t.arr) fmtClock((time_t)t.arr, t2, sizeof t2, false);
   else t2[0] = 0;
   if (t.live && t.bus()) snprintf(buf, sizeof buf, "Bus replaces the %s train", t1);
-  else if (t.live && t.late())
+  else if (isLate(t, v.settings->timing))
     snprintf(buf, sizeof buf, small ? "Leaves %s, %d min late" : "Leaves %s  -  %d min late", t1, t.lateMinutes());
   else snprintf(buf, sizeof buf, small ? "Leaves %s, %s %s" : "Leaves %s  -  %s %s", t1, destName(t), t2);
   drawFit(buf, W / 2, small ? 107 : 194, 2, W - 8);
@@ -423,7 +424,7 @@ void displayBoard(const BoardView& v) {
   }
   // Whole minutes drive both the number and the color, so they always agree.
   int whole = (int)((v.trains[0].dep - v.now) / 60);
-  Rgb bg = urgencyColor(whole, v.settings->bands);
+  Rgb bg = urgencyColor(whole, v.settings->timing);
   uint16_t bg565 = toRgb565(bg), fg565 = toRgb565(textColorFor(bg));
   if (kRound) drawRoundBoard(v, bg565, fg565, whole);
   else drawRectBoard(v, bg565, fg565, whole);

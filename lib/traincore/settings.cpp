@@ -11,6 +11,11 @@ void copyStr(char* dst, size_t cap, const char* src) {
   dst[cap - 1] = 0;
 }
 
+// "12" -> 12, clamped to 0..255; anything else -> 0.
+uint8_t minutes(const char* v) {
+  int n = atoi(v);
+  return (uint8_t)(n < 0 ? 0 : n > 255 ? 255 : n);
+}
 }  // namespace
 
 void applyFormField(Settings& s, const char* key, const char* value) {
@@ -24,16 +29,15 @@ void applyFormField(Settings& s, const char* key, const char* value) {
   else if (!strcmp(key, "stop")) copyStr(s.query.stop, sizeof s.query.stop, value);
   else if (!strcmp(key, "route")) copyStr(s.query.route, sizeof s.query.route, value);
   else if (!strcmp(key, "dir")) s.query.inbound = strcmp(value, "out") != 0;
-  else if (!strcmp(key, "red")) s.bands.red = (uint8_t)atoi(value);
-  else if (!strcmp(key, "green")) s.bands.green = (uint8_t)atoi(value);
-  else if (!strcmp(key, "min")) s.minMinutes = (uint8_t)atoi(value);
+  else if (!strcmp(key, "too_late")) s.timing.tooLate = minutes(value);
+  else if (!strcmp(key, "leave_from")) s.timing.leaveFrom = minutes(value);
+  else if (!strcmp(key, "leave_to")) s.timing.leaveTo = minutes(value);
+  else if (!strcmp(key, "get_ready")) s.timing.getReady = minutes(value);
+  else if (!strcmp(key, "late_ring")) s.timing.lateRing = minutes(value);
 }
 
 const char* validateSettings(Settings& s) {
-  if (s.bands.red > 60) s.bands.red = 60;
-  if (s.bands.green <= s.bands.red) s.bands.green = s.bands.red + 1;
-  if (s.bands.green > 90) s.bands.green = 90;
-  if (s.minMinutes > 30) s.minMinutes = 30;
+  s.timing.normalize();
   if (!agencyByKey(s.query.agency)) return "Please pick a railroad.";
   if (resolve(s.query).station < 0) return "Please pick a station.";
   if (!queryValid(s.query)) s.query.route[0] = 0;  // line doesn't stop there: watch every line

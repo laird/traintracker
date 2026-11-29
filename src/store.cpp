@@ -16,9 +16,13 @@ void loadSettings(Settings& s) {
   if (p.isKey("stopid")) p.getString("stopid", s.query.stop, sizeof s.query.stop);
   if (p.isKey("routeid")) p.getString("routeid", s.query.route, sizeof s.query.route);
   s.query.inbound = p.getBool("inbound", s.query.inbound);
-  s.bands.red = p.getUChar("red", s.bands.red);
-  s.bands.green = p.getUChar("green", s.bands.green);
-  s.minMinutes = p.getUChar("min", s.minMinutes);
+  Timing& t = s.timing;
+  t.tooLate = p.getUChar("tooLate", t.tooLate);
+  t.leaveFrom = p.getUChar("leaveFrom", t.leaveFrom);
+  t.leaveTo = p.getUChar("leaveTo", t.leaveTo);
+  t.getReady = p.getUChar("getReady", t.getReady);
+  t.lateRing = p.getUChar("lateRing", t.lateRing);
+  t.normalize();
   p.end();
 }
 
@@ -31,8 +35,10 @@ void saveSettings(const Settings& s) {
   p.putString("stopid", s.query.stop);
   p.putString("routeid", s.query.route);
   p.putBool("inbound", s.query.inbound);
-  p.putUChar("red", s.bands.red);
-  p.putUChar("green", s.bands.green);
-  p.putUChar("min", s.minMinutes);
+  p.putUChar("tooLate", s.timing.tooLate);
+  p.putUChar("leaveFrom", s.timing.leaveFrom);
+  p.putUChar("leaveTo", s.timing.leaveTo);
+  p.putUChar("getReady", s.timing.getReady);
+  p.putUChar("lateRing", s.timing.lateRing);
   p.end();
 }

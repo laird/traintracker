@@ -166,14 +166,14 @@ void test_delay_track_status() {
   TEST_ASSERT_EQUAL(3, n);  // GONE has departed
   TEST_ASSERT_EQUAL_STRING("LATE", out[0].trip);
   TEST_ASSERT_EQUAL(300, out[0].delaySec);
-  TEST_ASSERT_TRUE(out[0].late());
+  TEST_ASSERT_TRUE(out[0].lateBy(2));
   TEST_ASSERT_EQUAL(5, out[0].lateMinutes());
   TEST_ASSERT_EQUAL_STRING("2", out[0].track);
   TEST_ASSERT_EQUAL_STRING("Late", out[0].status);
   TEST_ASSERT_TRUE(out[1].bus());
-  TEST_ASSERT_FALSE(out[1].late());
+  TEST_ASSERT_FALSE(out[1].lateBy(2));
   TEST_ASSERT_EQUAL(-60, out[2].delaySec);
-  TEST_ASSERT_FALSE(out[2].late());
+  TEST_ASSERT_FALSE(out[2].lateBy(2));
 }
 
 void test_truncated_feed() {
@@ -235,7 +235,8 @@ void test_real_mnr_delay() {
     if (!strcmp(out[i].trip, "3278962")) {
       found = true;
       TEST_ASSERT_EQUAL(60, out[i].delaySec);
-      TEST_ASSERT_FALSE(out[i].late());  // 1 minute counts as on time
+      TEST_ASSERT_FALSE(out[i].lateBy(2));  // 1 minute late: under the default 2-minute ring
+      TEST_ASSERT_TRUE(out[i].lateBy(1));
     }
   TEST_ASSERT_TRUE(found);
 }
@@ -317,7 +318,7 @@ void test_mbta_predictions_synthetic() {
   TEST_ASSERT_EQUAL(2, n);  // p2 has no departure (ends here), p3 cancelled
   TEST_ASSERT_EQUAL_INT64(parseIso8601("2026-11-29T10:08:00-05:00"), out[0].dep);
   TEST_ASSERT_EQUAL(420, out[0].delaySec);
-  TEST_ASSERT_TRUE(out[0].late());
+  TEST_ASSERT_TRUE(out[0].lateBy(2));
   TEST_ASSERT_EQUAL_STRING("2", out[0].track);
   TEST_ASSERT_EQUAL_STRING("Delayed", out[0].status);
   TEST_ASSERT_EQUAL_STRING("South Sta", out[0].dest);  // matched to the station table
@@ -457,7 +458,8 @@ void test_settings_form() {
   Settings s;
   struct { const char* k; const char* v; } form[] = {
       {"ssid", "My Net"}, {"password", "p@ss word"}, {"agency", "lirr"}, {"stop", "217"}, {"route", "7"},
-      {"dir", "out"}, {"red", "8"}, {"green", "8"}, {"min", "2"}};
+      {"dir", "out"}, {"too_late", "9"}, {"leave_from", "8"}, {"leave_to", "6"}, {"get_ready", "30"},
+      {"late_ring", "4"}};
   for (auto& f : form) applyFormField(s, f.k, f.v);
   TEST_ASSERT_NULL(validateSettings(s));
   TEST_ASSERT_EQUAL_STRING("My Net", s.ssid);
@@ -466,9 +468,11 @@ void test_settings_form() {
   TEST_ASSERT_EQUAL_STRING("217", s.query.stop);
   TEST_ASSERT_EQUAL_STRING("7", s.query.route);
   TEST_ASSERT_FALSE(s.query.inbound);
-  TEST_ASSERT_EQUAL(8, s.bands.red);
-  TEST_ASSERT_EQUAL(9, s.bands.green);  // must be above red
-  TEST_ASSERT_EQUAL(2, s.minMinutes);
+  TEST_ASSERT_EQUAL(8, s.timing.leaveFrom);
+  TEST_ASSERT_EQUAL(8, s.timing.leaveTo);   // raised to leave_from
+  TEST_ASSERT_EQUAL(8, s.timing.tooLate);   // never skips a train you could leave for in time
+  TEST_ASSERT_EQUAL(30, s.timing.getReady);
+  TEST_ASSERT_EQUAL(4, s.timing.lateRing);
 
   applyFormField(s, "ssid", "My Net");
   applyFormField(s, "password", "");
@@ -502,31 +506,61 @@ void test_wifi_qr_text() {
 }
 
 void test_colors() {
-  Bands b;  // red <= 10, green 11..15, blue 16+
-  Rgb red = urgencyColor(10, b), red3 = urgencyColor(3, b);
+  Timing t;  // too late < 5, red 5..10, green 11..15, get ready 16..20, relax beyond
+  Rgb red = urgencyColor(10, t), red5 = urgencyColor(5, t);
   TEST_ASSERT_EQUAL(210, red.r);
-  TEST_ASSERT_EQUAL(red.g, red3.g);
-  Rgb g11 = urgencyColor(11, b), g15 = urgencyColor(15, b);
+  TEST_ASSERT_EQUAL(red.g, red5.g);
+  Rgb g11 = urgencyColor(11, t), g15 = urgencyColor(15, t);
   TEST_ASSERT_EQUAL(190, g11.g);
   TEST_ASSERT_EQUAL(g11.r, g15.r);
-  Rgb b16 = urgencyColor(16, b), b60 = urgencyColor(60, b);
+  Rgb b16 = urgencyColor(16, t), b60 = urgencyColor(60, t);
   TEST_ASSERT_EQUAL(235, b16.b);
   TEST_ASSERT_EQUAL(150, b60.b);  // deeper blue far out
-  TEST_ASSERT_TRUE(urgencyColor(30, b).b < b16.b);
-  Bands walk6;
-  walk6.red = 6;
-  walk6.green = 9;
-  TEST_ASSERT_EQUAL(190, urgencyColor(7, walk6).g);
+  TEST_ASSERT_TRUE(urgencyColor(30, t).b < b16.b);
+  TEST_ASSERT_TRUE(isRed(10, t));
+  TEST_ASSERT_FALSE(isRed(11, t));
   TEST_ASSERT_EQUAL(255, textColorFor(red).r);  // white text on all three
   TEST_ASSERT_EQUAL(255, textColorFor(g11).r);
   TEST_ASSERT_EQUAL(255, textColorFor(b16).r);
-  TEST_ASSERT_EQUAL_STRING("Run!", urgencyShortMessage(10, b));
-  TEST_ASSERT_EQUAL_STRING("Leave now", urgencyShortMessage(11, b));
-  TEST_ASSERT_EQUAL_STRING("Leave now", urgencyShortMessage(15, b));
-  TEST_ASSERT_EQUAL_STRING("Get ready", urgencyShortMessage(18, b));
-  TEST_ASSERT_EQUAL_STRING("Relax", urgencyShortMessage(30, b));
-  TEST_ASSERT_EQUAL_STRING("Run for it!", urgencyMessage(4, b));
+  TEST_ASSERT_EQUAL_STRING("Run!", urgencyShortMessage(10, t));
+  TEST_ASSERT_EQUAL_STRING("Leave now", urgencyShortMessage(11, t));
+  TEST_ASSERT_EQUAL_STRING("Leave now", urgencyShortMessage(15, t));
+  TEST_ASSERT_EQUAL_STRING("Get ready", urgencyShortMessage(20, t));
+  TEST_ASSERT_EQUAL_STRING("Relax", urgencyShortMessage(21, t));
+  TEST_ASSERT_EQUAL_STRING("Run for it!", urgencyMessage(6, t));
+
+  // Someone 6 minutes from the platform who likes a 3-minute window and an early warning.
+  Timing walk;
+  walk.tooLate = 3;
+  walk.leaveFrom = 6;
+  walk.leaveTo = 8;
+  walk.getReady = 25;
+  TEST_ASSERT_TRUE(isRed(5, walk));
+  TEST_ASSERT_EQUAL(190, urgencyColor(7, walk).g);
+  TEST_ASSERT_EQUAL_STRING("Get ready", urgencyShortMessage(24, walk));
+
+  // normalize() puts out-of-order values in order.
+  Timing bad;
+  bad.tooLate = 40;
+  bad.leaveFrom = 20;
+  bad.leaveTo = 10;
+  bad.getReady = 5;
+  bad.normalize();
+  TEST_ASSERT_EQUAL(20, bad.tooLate);
+  TEST_ASSERT_EQUAL(20, bad.leaveTo);
+  TEST_ASSERT_EQUAL(20, bad.getReady);
   TEST_ASSERT_EQUAL_HEX16(0x07E0, toRgb565({0, 255, 0}));
+}
+
+void test_late_threshold() {
+  Departure d;
+  d.live = true;
+  d.delaySec = 150;  // 2.5 minutes
+  TEST_ASSERT_TRUE(d.lateBy(2));
+  TEST_ASSERT_TRUE(d.lateBy(3));   // rounds like the "+3 late" shown
+  TEST_ASSERT_FALSE(d.lateBy(4));
+  TEST_ASSERT_FALSE(d.lateBy(0));  // 0 = ring off
+  TEST_ASSERT_EQUAL(3, d.lateMinutes());
 }
 
 void setUp() {}
@@ -559,5 +593,6 @@ int main() {
   RUN_TEST(test_settings_form);
   RUN_TEST(test_wifi_qr_text);
   RUN_TEST(test_colors);
+  RUN_TEST(test_late_threshold);
   return UNITY_END();
 }

@@ -66,8 +66,9 @@ input,select{width:100%;font:inherit;padding:10px;border:1px solid var(--line);b
 button{width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:10px;background:var(--accent);color:#fff}
 button.link{background:none;color:var(--accent);width:auto;padding:4px 0;font-weight:500}
 .hint{font-size:13px;color:var(--muted);margin-top:6px}
-.bands{display:flex;margin-top:12px;border-radius:8px;overflow:hidden;font-size:13px;font-weight:600;color:#fff;text-align:center}
-.bands span{flex:1;padding:6px 2px}.r{background:#d21414}.g{background:#00be46}.b{background:linear-gradient(90deg,#146eeb,#282896)}
+.timeline{display:flex;margin-top:14px;border-radius:8px;overflow:hidden;color:#fff;text-align:center;font-size:12px;line-height:1.25}
+.timeline span{padding:6px 2px;flex-basis:0;min-width:54px;overflow:hidden;white-space:nowrap}.timeline b{display:block;font-size:13px}
+.skip{background:#6b7280}.r{background:#d21414}.g{background:#00be46}.b1{background:#146eeb}.b2{background:#282896}
 .swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
 </style></head><body><main>
 <header><img src="/logo.svg" alt=""><div><h1>Train Tracker</h1><p class="sub">Pick your Wi-Fi and the train to watch.</p></div></header>
@@ -89,12 +90,15 @@ button.link{background:none;color:var(--accent);width:auto;padding:4px 0;font-we
 <label class="radio"><input type="radio" name="dir" value="in"><span><span id="inlabel">Toward the city</span><small id="indest"></small></span></label>
 <label class="radio"><input type="radio" name="dir" value="out"><span><span id="outlabel">Away from the city</span><small id="outdest"></small></span></label>
 </fieldset>
-<fieldset><legend>Colors</legend>
-<div class="row"><div><label for="red">Red at or under</label><input id="red" name="red" type="number" min="0" max="60"></div>
-<div><label for="green">Green up to</label><input id="green" name="green" type="number" min="1" max="90"></div></div>
-<label for="min">Too late under (minutes)</label><input id="min" name="min" type="number" min="0" max="30">
-<div class="bands"><span class="r" id="lr"></span><span class="g" id="lg"></span><span class="b" id="lb"></span></div>
-<div class="hint">Minutes until the train leaves. Set red to the time it takes you to get to the platform: green means leave now. Trains leaving sooner than "too late" are skipped and the next one is shown; while a train is red, the screen also names the next one. A yellow ring means the train is running late.</div>
+<fieldset><legend>When to leave</legend>
+<div class="hint" style="margin-top:0">All in minutes before the train leaves (the ring: minutes behind schedule, 0 = off).</div>
+<div class="row"><div><label for="lf">Best time to leave: from</label><input id="lf" name="leave_from" type="number" min="1" max="90"></div>
+<div><label for="lt">to</label><input id="lt" name="leave_to" type="number" min="1" max="120"></div></div>
+<label for="tl">Too late under (skip to the next train)</label><input id="tl" name="too_late" type="number" min="0" max="90">
+<div class="row"><div><label for="gr">"Get ready" starting at</label><input id="gr" name="get_ready" type="number" min="1" max="180"></div>
+<div><label for="lr">Yellow ring if late by</label><input id="lr" name="late_ring" type="number" min="0" max="60"></div></div>
+<div class="timeline" id="bar"></div>
+<div class="hint" id="summary"></div>
 </fieldset>
 <button type="submit">Save</button>
 </form></main>
@@ -118,16 +122,21 @@ function stations(want){const li=$('line').selectedIndex-1,s=$('stop'),cur=want|
 function dirs(){const q='agency='+$('agency').value+'&stop='+encodeURIComponent($('stop').value)+'&route='+encodeURIComponent($('line').value);
  fetch('/api/directions?'+q).then(r=>r.json()).then(d=>{$('indest').textContent=d.in.length?'to '+d.in.join(', '):'no trains';
   $('outdest').textContent=d.out.length?'to '+d.out.join(', '):'no trains'})}
-function legend(){const r=+$('red').value,g=Math.max(+$('green').value,r+1);
- $('lr').textContent='\u2264 '+r+' min';$('lg').textContent=(r+1)+'\u2013'+g;$('lb').textContent=(g+1)+'+'}
+function legend(){const v=id=>Math.max(0,parseInt($(id).value)||0);
+ const lf=Math.max(1,v('lf')),lt=Math.max(lf,v('lt')),tl=Math.min(v('tl'),lf),gr=Math.max(lt,v('gr')),lr=v('lr'),d='–';
+ const segs=[['skip','Skip','<'+tl,0,tl],['r','Run!',tl+d+(lf-1),tl,lf],['g','Leave',lf+d+lt,lf,lt+1],
+  ['b1','Ready',(lt+1)+d+gr,lt+1,gr+1],['b2','Relax',(gr+1)+'+',gr+1,gr+11]];
+ $('bar').innerHTML=segs.filter(s=>s[4]>s[3]).map(s=>'<span class="'+s[0]+'" style="flex:'+(s[4]-s[3])+'"><b>'+s[1]+'</b>'+s[2]+'</span>').join('');
+ $('summary').textContent='Green means leave now: '+lf+d+lt+' minutes before the train. Trains under '+tl+' minutes are skipped; '+
+  'while a train is red the screen names the next one. '+(lr?'A yellow ring means a train is '+lr+'+ minutes late.':'No late-train ring.')}
 fetch('/api/config').then(r=>r.json()).then(d=>{D=d;const c=d.cfg;let region='';let grp;
  d.agencies.forEach(a=>{if(a[2]!==region){region=a[2];grp=document.createElement('optgroup');grp.label=region==='BOS'?'Boston':'New York';$('agency').appendChild(grp)}
   opt(grp,a[0],a[1],a[0]===c.agency)});agency();
  document.querySelector('input[name=dir][value='+(c.inbound?'in':'out')+']').checked=true;
- $('red').value=c.red;$('green').value=c.green;$('min').value=c.min;legend();nets(d.networks,c.ssid);
+ $('tl').value=c.tooLate;$('lf').value=c.leaveFrom;$('lt').value=c.leaveTo;$('gr').value=c.getReady;$('lr').value=c.lateRing;legend();nets(d.networks,c.ssid);
  if(!d.networks.length)$('rescan').click()});  // first scan may still be running
 $('net').onchange=pickNet;$('agency').onchange=agency;$('line').onchange=()=>stations();$('stop').onchange=dirs;
-$('red').oninput=$('green').oninput=legend;
+['tl','lf','lt','gr','lr'].forEach(id=>$(id).oninput=legend);
 $('rescan').onclick=()=>{const was=$('net').value,typed=$('ssid').value;$('rescan').textContent='Scanning...';
  fetch('/api/scan').then(r=>r.json()).then(l=>{nets(l,was||D.cfg.ssid);if(!was){$('net').value='';pickNet();$('ssid').value=typed}
  $('rescan').textContent='Scan again'})};
@@ -189,7 +198,8 @@ void handleConfig() {
   out += "{\"cfg\":{\"ssid\":\"" + jsonEscape(s.ssid) + "\",\"hasPassword\":" + (s.password[0] ? "true" : "false") +
          ",\"agency\":\"" + jsonEscape(s.query.agency) + "\",\"stop\":\"" + jsonEscape(s.query.stop) +
          "\",\"route\":\"" + jsonEscape(s.query.route) + "\",\"inbound\":" + (s.query.inbound ? "true" : "false") +
-         ",\"red\":" + s.bands.red + ",\"green\":" + s.bands.green + ",\"min\":" + s.minMinutes + "},\"agencies\":[";
+         ",\"tooLate\":" + s.timing.tooLate + ",\"leaveFrom\":" + s.timing.leaveFrom + ",\"leaveTo\":" + s.timing.leaveTo +
+         ",\"getReady\":" + s.timing.getReady + ",\"lateRing\":" + s.timing.lateRing + "},\"agencies\":[";
   for (int i = 0; i < numAgencies(); i++) {
     const NetData& a = agencyAt(i);
     if (i) out += ',';
@@ -255,7 +265,9 @@ void handleScan() {
 void handleSave() {
   Settings s = *gSettings;
   // ssid before password (see applyFormField).
-  static const char* const kOrder[] = {"ssid", "password", "agency", "stop", "route", "dir", "red", "green", "min"};
+  static const char* const kOrder[] = {"ssid",      "password",   "agency",   "stop",     "route",
+                                       "dir",       "too_late",   "leave_from", "leave_to", "get_ready",
+                                       "late_ring"};
   for (const char* k : kOrder)
     if (server.hasArg(k)) applyFormField(s, k, server.arg(k).c_str());
   const char* err = validateSettings(s);
