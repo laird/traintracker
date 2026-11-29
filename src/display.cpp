@@ -261,12 +261,19 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   // Departure time (already the delayed time for live trains), then what's
   // wrong, or the track once announced, or where the train goes.
   fmtClock((time_t)t.dep, clock, sizeof clock, false);
+  // Red means "only if you hurry": offer the next train instead of details.
+  bool offerNext = whole <= v.settings->bands.red && v.count > 1;
   if (t.live && t.bus()) snprintf(buf, sizeof buf, "%s BUS", clock);
   else if (t.live && t.late()) snprintf(buf, sizeof buf, "%s +%d late", clock, t.lateMinutes());
+  else if (offerNext) {
+    char next[16];
+    fmtClock((time_t)v.trains[1].dep, next, sizeof next, false);
+    snprintf(buf, sizeof buf, "Next %s", next);
+  }
   else if (t.live && t.track[0]) snprintf(buf, sizeof buf, "%s Trk %s", clock, t.track);
   else snprintf(buf, sizeof buf, "%s %s", clock, destName(t));
   // A long destination: show it alone (the countdown already says when).
-  if (d.textWidth(buf, 2) > widthFor(138, 14) && !(t.live && (t.bus() || t.late() || t.track[0])))
+  if (d.textWidth(buf, 2) > widthFor(138, 14) && !offerNext && !(t.live && (t.bus() || t.late() || t.track[0])))
     snprintf(buf, sizeof buf, "to %s", destName(t));
   drawFit(buf, cx, 138, 2, widthFor(138, 14));
 }

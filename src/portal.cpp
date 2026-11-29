@@ -92,9 +92,9 @@ button.link{background:none;color:var(--accent);width:auto;padding:4px 0;font-we
 <fieldset><legend>Colors</legend>
 <div class="row"><div><label for="red">Red at or under</label><input id="red" name="red" type="number" min="0" max="60"></div>
 <div><label for="green">Green up to</label><input id="green" name="green" type="number" min="1" max="90"></div></div>
-<label for="min">Hide trains leaving in under</label><input id="min" name="min" type="number" min="0" max="30">
+<label for="min">Too late under (minutes)</label><input id="min" name="min" type="number" min="0" max="30">
 <div class="bands"><span class="r" id="lr"></span><span class="g" id="lg"></span><span class="b" id="lb"></span></div>
-<div class="hint">Minutes until the train leaves. Set red to the time it takes you to get to the platform: green means leave now. A yellow ring means the train is running late.</div>
+<div class="hint">Minutes until the train leaves. Set red to the time it takes you to get to the platform: green means leave now. Trains leaving sooner than "too late" are skipped and the next one is shown; while a train is red, the screen also names the next one. A yellow ring means the train is running late.</div>
 </fieldset>
 <button type="submit">Save</button>
 </form></main>

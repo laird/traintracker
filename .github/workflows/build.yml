@@ -1,0 +1,72 @@
+name: build
+
+# Every push / PR: test and build the three board images.
+# A tag like v1.2.0 (or "Run workflow"): also refresh all timetables first and
+# publish a GitHub release with one file per board.
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # create releases
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini') }}
+
+      - run: pip install platformio
+
+      - name: Refresh timetables (releases only)
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        run: python3 tools/gen_schedule.py
+
+      - name: Test
+        run: pio test -e native
+
+      - name: Build
+        run: pio run -e c3round -e cyd -e tdisplay
+
+      - name: Collect images
+        run: |
+          mkdir -p dist
+          cp .pio/build/*/traintracker-*.bin dist/
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: traintracker-firmware
+          path: dist/*.bin
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          One firmware per board; it covers Metro-North, LIRR, NJ Transit and MBTA Commuter Rail.
+          Pick your railroad, line and station on the phone setup page after flashing.
+
+          | Board | File |
+          |---|---|
+          | Waveshare ESP32-C3-LCD-0.71 (round) | `traintracker-c3round.bin` |
+          | ESP32-2432S028R "Cheap Yellow Display" | `traintracker-cyd.bin` |
+          | LilyGO T-Display | `traintracker-tdisplay.bin` |
+
+          Flash at address 0, e.g. `esptool.py write_flash 0x0 traintracker-c3round.bin`
+          or with a browser flasher such as https://espressif.github.io/esptool-js/
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/*.bin --title "$GITHUB_REF_NAME" --notes-file notes.md

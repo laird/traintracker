@@ -15,6 +15,14 @@ leaves:
 
 A **yellow ring** means the train is running late, or a bus is replacing it.
 
+**It shows one train: the next one you can still take.**
+* **Too late:** a train leaving in under 5 minutes (adjustable) is skipped,
+  and the screen moves on to the next one.
+* **Red:** you'd have to hurry. The bottom line names the next train,
+  `Next 9:47`, so you can choose between running and relaxing.
+
+![Two trains close together](docs/round-two-trains.png)
+
 The color follows the whole minutes on screen, so the number and the color
 always agree. Both limits can be changed on the setup page.
 
@@ -96,6 +104,7 @@ aboard and Delayed (MBTA).
      "Toward NYC: to Grand Central" or "Away: to Croton-Harmon,
      Poughkeepsie"
    * the **color limits**: red at or under (10) and green up to (15)
+   * **too late under** (5): trains leaving sooner than this are skipped
 4. **Tap Save.** The tracker restarts, joins your Wi-Fi and starts counting
    down.
 
@@ -140,7 +149,36 @@ every 3 minutes.
 * **Settings:** stored in flash (NVS). They survive power cuts and firmware
   updates.
 
-## Flashing
+## Installing
+
+**One firmware covers every railroad.** All four railroads fit in one
+image, and you pick the line on the setup page. Builds differ only by
+**board**, since each has a different screen chip and CPU. Each GitHub
+release has three files:
+
+| Board | File |
+|---|---|
+| Waveshare ESP32-C3-LCD-0.71 (round) | `traintracker-c3round.bin` |
+| ESP32-2432S028R "Cheap Yellow Display" | `traintracker-cyd.bin` |
+| LilyGO T-Display | `traintracker-tdisplay.bin` |
+
+Flash the file at address 0. Any of these works:
+* `esptool.py write_flash 0x0 traintracker-c3round.bin`
+* a browser flasher such as [ESP Tool](https://espressif.github.io/esptool-js/)
+
+No PlatformIO is needed.
+
+**Making a release:** push a tag like `v1.0.0`. The GitHub workflow
+(`.github/workflows/build.yml`) then:
+1. downloads fresh timetables for all four railroads
+2. runs the tests
+3. builds the three images and attaches them to the release
+
+Every other push builds and tests too, and keeps the images as a workflow
+artifact. Rebuilding refreshes the timetables, and re-flashing brings them
+to a device.
+
+### Building it yourself
 
 Install [PlatformIO](https://platformio.org/install), either the CLI or the
 VS Code extension. Then plug the board into USB-C:
@@ -151,6 +189,9 @@ pio run -e cyd -t upload         # ESP32-2432S028R "Cheap Yellow Display"
 pio run -e tdisplay -t upload    # LilyGO T-Display
 pio device monitor               # optional: shows each fetch
 ```
+
+Each build also writes the merged release image to
+`.pio/build/<env>/traintracker-<env>.bin`, via `tools/merge_firmware.py`.
 
 If the C3 board isn't detected, hold **BOOT**, tap **RESET**, release
 **BOOT**, then upload again.

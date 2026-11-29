@@ -12,7 +12,7 @@ struct Settings {
   char password[65] = "";
   Query query;               // railroad, station, line, direction (default: Metro-North, Irvington, Hudson, toward NYC)
   Bands bands;               // red <= 10 min, green 11-15, blue above
-  uint8_t minMinutes = 3;    // hide trains leaving sooner than this
+  uint8_t minMinutes = 5;    // too late: trains leaving sooner are skipped, the next one is shown
 
   bool hasWifi() const { return ssid[0] != 0; }
 };
