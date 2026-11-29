@@ -129,14 +129,18 @@ Their timetables are also published for download automatically.
    * which `direction_id` means "toward the city"
    * short names for long station names
 
-   Then run the script. It writes `lib/traincore/data/<key>.h`.
-2. **Register the tables:** include the header in `network.cpp`, and add it
-   to `kAgencies`. Put it under the city's `TT_BUILTIN_*` flag, so the
-   city's release variant includes it.
+   Then run the script. It writes `build/timetables/<key>.ttd` (what
+   trackers download from the weekly `timetables` release) and
+   `lib/traincore/data/<key>.h` (compiled into the host tests).
+2. **Register the tables:** include the header in `network.cpp` and add it
+   to `kAgencies`, under the city's `TT_BUILTIN_*` flag. Device builds use
+   `TT_BUILTIN_NONE` and download every timetable, so this only affects the
+   tests and custom builds.
 3. **Write the provider:** derive from `TimetableRail` in `rail.cpp`, and
    implement `live()`.
 
 Watch the flash budget:
-* **App area:** 2.4 MB. The "all" variant uses 1.9 MB.
-* **Downloaded-timetable area:** 1.5 MB, holding one city's railroads at a
+* **App slots:** 1.4 MB each (two, for safe updates). The firmware uses
+  about 1.2 MB.
+* **Downloaded-timetable area:** 1 MB, holding one city's railroads at a
   time. New York's three take about 610 KB.

@@ -1,14 +1,14 @@
-// Next Metro-North train from your station, color-coded by how long you have
-// until it leaves: red = too late to walk, green = leave now, blue = wait.
+// The next train or bus from your stop, color-coded by how long you have
+// until it leaves: red = run, green = leave now, blue = wait.
 //
-// First boot (or hold BOOT for 2 s): the screen shows a QR code. Scanning it
-// joins the tracker's own setup Wi-Fi; your phone then opens a page to pick
-// your home Wi-Fi, line, station and direction. Afterwards the same page is
-// at http://traintracker.local/ on your home network.
+// First boot (or hold BOOT for 2 s): a WIFI QR code joins the tracker's own
+// setup Wi-Fi; the phone then opens a page to pick your home Wi-Fi, city,
+// stop and direction (SETUP QR code if it doesn't). Afterwards the same page
+// is at http://traintracker-xxx.local/ on your home network.
 //
-// Data: the MTA's public GTFS-realtime feed every FETCH_INTERVAL_S seconds,
-// with the built-in timetable (lib/traincore/network_data.h) as a fallback
-// and for trains beyond the live feed's horizon.
+// Data: each provider's live API every FETCH_INTERVAL_S seconds; railroads
+// also use their downloaded timetable (src/timetables.cpp) as a fallback and
+// beyond the live data's horizon. Firmware updates: src/ota_device.cpp.
 #include <Arduino.h>
 #include <WiFi.h>
 #include <time.h>

@@ -8,7 +8,7 @@
 //   leaveTo+1 .. getReady    BLUE   "Get ready" ("Ready")
 //   above getReady           deeper BLUE  "Relax"
 //
-// A train running lateRing or more minutes behind schedule gets a yellow ring.
+// A train running lateRing or more minutes behind schedule gets a yellow rim and a delay alert.
 #include <stdint.h>
 
 struct Timing {
@@ -16,7 +16,7 @@ struct Timing {
   uint8_t leaveFrom = 11;  // best time to leave: from ...
   uint8_t leaveTo = 15;    // ... to this many minutes before the train
   uint8_t getReady = 20;   // "Get ready" up to here, "Relax" beyond
-  uint8_t lateRing = 2;    // yellow ring when this many minutes late (0 = never)
+  uint8_t lateRing = 2;    // yellow rim + delay alert when this many minutes late (0 = never)
 
   // Put the values in order (too late <= leave from <= leave to <= get ready).
   void normalize();

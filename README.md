@@ -109,8 +109,8 @@ On the setup page you choose:
 * the best time to leave (green: 11–15 minutes before the train);
 * when it's too late (5 minutes);
 * when to get ready (20 minutes);
-* how late a train must be to turn the rim yellow (2 minutes; 0 turns it
-  off).
+* how late a train must be to turn the rim yellow and show the delay
+  alert (2 minutes; 0 turns it off).
 
 A timeline shows the result as you type.
 

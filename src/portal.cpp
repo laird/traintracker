@@ -103,12 +103,12 @@ button.link{background:none;color:var(--accent);width:auto;padding:4px 0;font-we
 <input type="hidden" name="dirf" id="hdir">
 </fieldset>
 <fieldset><legend>When to leave</legend>
-<div class="hint" style="margin-top:0">All in minutes before the train leaves (the ring: minutes behind schedule, 0 = off).</div>
+<div class="hint" style="margin-top:0">All in minutes before the train leaves (the delay alert: minutes behind schedule, 0 = off).</div>
 <div class="row"><div><label for="lf">Best time to leave: from</label><input id="lf" name="leave_from" type="number" min="1" max="90"></div>
 <div><label for="lt">to</label><input id="lt" name="leave_to" type="number" min="1" max="120"></div></div>
 <label for="tl">Too late under (skip to the next train)</label><input id="tl" name="too_late" type="number" min="0" max="90">
 <div class="row"><div><label for="gr">"Get ready" starting at</label><input id="gr" name="get_ready" type="number" min="1" max="180"></div>
-<div><label for="lr">Yellow ring if late by</label><input id="lr" name="late_ring" type="number" min="0" max="60"></div></div>
+<div><label for="lr">Delay alert if late by</label><input id="lr" name="late_ring" type="number" min="0" max="60"></div></div>
 <div class="timeline" id="bar"></div>
 <div class="hint" id="summary"></div>
 </fieldset>
@@ -132,7 +132,7 @@ function list(sel,items,first){sel.innerHTML='';opt(sel,'',first,true);items.for
 function city(){const c=$('city').value,ps=D.providers.filter(p=>p.city===c);pick=null;R=C=[];
  ['results','choices','choiceslabel'].forEach(id=>$(id).style.display='none');$('found').textContent='';creds(null);
  $('q').placeholder=ps.map(p=>p.search).filter(x=>x).join(' / ');
- $('qhint').textContent='Searches '+ps.map(p=>p.name).join(', ')+'.'+(D.online?'':' Without internet yet, only built-in timetables can be searched: save your Wi-Fi first to search the rest.');
+ $('qhint').textContent='Searches '+ps.map(p=>p.name).join(', ')+'.'+(D.online?'':' Without internet yet, only downloaded timetables can be searched: save your Wi-Fi and city first, then search here again.');
  const cur=c===D.cfg.city&&D.cfg.stop;const p=prov(D.cfg.agency),v=p&&p.validUntil?String(p.validUntil):'';
  $('current').textContent=cur?'Now: '+D.cfg.summary+'.'+(v?' Timetable valid until '+v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6)+' (renewed automatically).':'')+' Search to change it.':''}
 function creds(p){const box=$('creds');box.innerHTML='';if(!p)return;
@@ -140,7 +140,7 @@ function creds(p){const box=$('creds');box.innerHTML='';if(!p)return;
   i.name=f.key;i.autocomplete='off';i.maxLength=63;if(f.secret){i.type='password';if(f.has)i.placeholder='(unchanged)'}else i.value=f.value||'';
   box.appendChild(l);box.appendChild(i)});
  if(p.creds.some(f=>f.required&&!f.has&&!f.value)){const h=document.createElement('div');h.className='hint';
-  h.textContent='Add the '+p.name+' login for live data; without it the built-in timetable is used.';box.appendChild(h)}}
+  h.textContent='Add the '+p.name+' login for live data; without it the timetable is used.';box.appendChild(h)}}
 function find(){const q=$('q').value.trim();if(!q)return;$('found').textContent='Searching...';pick=null;
  ['choices','choiceslabel'].forEach(id=>$(id).style.display='none');
  fetch('/api/find?city='+$('city').value+'&q='+encodeURIComponent(q)).then(r=>r.json()).then(d=>{R=d.results||[];
@@ -162,7 +162,7 @@ function legend(){const v=id=>Math.max(0,parseInt($(id).value)||0);
   ['b1','Ready',(lt+1)+d+gr,lt+1,gr+1],['b2','Relax',(gr+1)+'+',gr+1,gr+11]];
  $('bar').innerHTML=segs.filter(s=>s[4]>s[3]).map(s=>'<span class="'+s[0]+'" style="flex:'+(s[4]-s[3])+'"><b>'+s[1]+'</b>'+s[2]+'</span>').join('');
  $('summary').textContent='Green means leave now: '+lf+d+lt+' minutes before the train. Trains under '+tl+' minutes are skipped; '+
-  'while a train is red the screen names the next one. '+(lr?'A yellow ring means a train is '+lr+'+ minutes late.':'No late-train ring.')}
+  'while a train is red the screen names the next one. '+(lr?'A yellow rim and a delay alert mean a train is '+lr+'+ minutes late.':'No late-train alert.')}
 fetch('/api/config').then(r=>r.json()).then(d=>{D=d;const c=d.cfg;
  d.cities.forEach(x=>opt($('city'),x[0],x[1],x[0]===c.city));city();if(c.agency)creds(prov(c.agency));
  $('tl').value=c.tooLate;$('lf').value=c.leaveFrom;$('lt').value=c.leaveTo;$('gr').value=c.getReady;$('lr').value=c.lateRing;legend();nets(d.networks,c.ssid);fw(d.fw);
