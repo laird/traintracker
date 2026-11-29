@@ -26,7 +26,8 @@ namespace {
 enum class Mode { Connecting, Running, Setup };
 
 Settings gSettings;
-Resolved gQuery;  // gSettings.query looked up in the timetables
+Provider* gProvider = nullptr;  // the selected data source
+Resolved gQuery;                // timetable providers: gSettings.query looked up in the tables
 Mode gMode = Mode::Connecting;
 LiveData gLive;
 uint32_t gModeSince = 0;
@@ -97,16 +98,40 @@ void drawSetupScreen() {
   }
 }
 
+const char* stopName() {
+  if (gQuery.ok()) return gQuery.net->stations[gQuery.station].name;
+  return gSettings.query.stopName[0] ? gSettings.query.stopName : "(no stop yet)";
+}
+
 void drawInfoScreen() {
-  if (!gQuery.ok()) return;
-  const NetData& net = *gQuery.net;
+  if (!gProvider) return;
   char line[48], ip[40];
-  snprintf(line, sizeof line, "%s, %s %s", gQuery.line >= 0 ? net.lines[gQuery.line].name : "any line",
-           gQuery.inbound ? "to" : "from", net.hubName);
+  if (gQuery.ok()) {
+    const NetData& net = *gQuery.net;
+    snprintf(line, sizeof line, "%s, %s %s", gQuery.line >= 0 ? net.lines[gQuery.line].name : "any line",
+             gQuery.inbound ? "to" : "from", net.hubName);
+  } else {
+    snprintf(line, sizeof line, "%s", gSettings.query.route[0] ? gSettings.query.route : "all routes");
+  }
   if (WiFi.status() == WL_CONNECTED) snprintf(ip, sizeof ip, "%s", WiFi.localIP().toString().c_str());
   else snprintf(ip, sizeof ip, "No Wi-Fi");
-  const char* lines[] = {net.stations[gQuery.station].name, line, net.name, MDNS_NAME ".local", ip};
+  const char* lines[] = {stopName(), line, gProvider->name(), MDNS_NAME ".local", ip};
   displayInfo(lines, 5);
+}
+
+// A search provider without a stop yet: the stop is picked on the settings
+// page, which needs the tracker online -- so show the way there.
+bool drawPickStopScreen() {
+  if (gQuery.ok() || gSettings.query.stop[0] || WiFi.status() != WL_CONNECTED) return false;
+  char url[48];
+  snprintf(url, sizeof url, "http://%s/", WiFi.localIP().toString().c_str());
+  uint32_t key = hashMix(0x570Bu, (uint32_t)WiFi.localIP());
+  if (key != gScreenKey) {
+    const char* lines[] = {"Choose your stop:", "scan, or open", MDNS_NAME ".local"};
+    displayQr(url, "STOP?", lines, 3);
+    gScreenKey = key;
+  }
+  return true;
 }
 
 void drawRunningScreen() {
@@ -122,6 +147,8 @@ void drawRunningScreen() {
     return;
   }
 
+  if (drawPickStopScreen()) return;
+
   // Live trains first; the timetable only fills in past the live feed's
   // horizon, so canceled trains (absent from the feed) are not resurrected.
   Departure trains[3];
@@ -135,7 +162,8 @@ void drawRunningScreen() {
     time_t horizon = (time_t)gLive.trains[gLive.count - 1].dep + 60;
     if (horizon > schedFrom) schedFrom = horizon;
   }
-  ScheduleInfo si = addScheduled(gQuery, schedFrom, trains, &count, 3);
+  ScheduleInfo si;
+  if (gQuery.ok()) si = addScheduled(gQuery, schedFrom, trains, &count, 3);
 
   BoardView v;
   v.trains = trains;
@@ -145,10 +173,10 @@ void drawRunningScreen() {
   v.wifiOk = wifiOk;
   v.now = now;
   v.settings = &gSettings;
-  if (gQuery.ok()) {
-    v.stationName = gQuery.net->stations[gQuery.station].name;
-    v.hubName = gQuery.net->hubName;
-  }
+  v.stationName = stopName();
+  v.hubName = gQuery.ok() ? gQuery.net->hubName : "";
+  v.trackWord = gProvider ? gProvider->trackWord() : "Trk";
+  v.emptyDetail = gQuery.ok() ? "None in the timetable" : gLive.error[0] ? gLive.error : "None due right now";
 
   uint32_t key = hashMix(0xB0A2u, (uint32_t)(now / 60));
   key = hashMix(key, count);
@@ -205,13 +233,15 @@ void setup() {
   displayLogo("Train Tracker");
   uint32_t logoShown = millis();
   loadSettings(gSettings);
-  setNjtLogin(gSettings.njtUser, gSettings.njtPassword);
-  gQuery = resolve(gSettings.query);
-  if (!gQuery.ok()) {  // settings from an older timetable that no longer has the station
+  gProvider = providerByKey(gSettings.query.agency);
+  if (gProvider && gProvider->timetable()) gQuery = resolve(gSettings.query);
+  if (!gProvider || (gProvider->timetable() && !gQuery.ok())) {  // unknown, or a station a newer timetable dropped
     gSettings.query = Query();
+    gProvider = providerByKey(gSettings.query.agency);
     gQuery = resolve(gSettings.query);
   }
-  configTzTime(TZ_INFO, "pool.ntp.org", "time.nist.gov");
+  configTzTime(cityOf(*gProvider).tz, "pool.ntp.org", "time.nist.gov");  // EST/EDT, GMT/BST, ...
+  displaySetClock24(cityOf(*gProvider).clock24);
 
   // Setup network: short name (so its QR code is the small 25x25 kind) and a
   // fresh random password each boot -- it only ever travels via the QR code.
@@ -249,11 +279,12 @@ void loop() {
       break;
 
     case Mode::Running:
-      if (WiFi.status() == WL_CONNECTED && gQuery.ok() && hasLiveData(*gQuery.net) &&
+      if (WiFi.status() == WL_CONNECTED && gProvider && gProvider->hasLive(credsFor(gSettings, *gProvider)) &&
+          (gQuery.ok() || gSettings.query.stop[0]) &&
           (!gFetchedOnce || millis() - gLastFetchMs >= FETCH_INTERVAL_S * 1000UL)) {
         gFetchedOnce = true;
         gLastFetchMs = millis();
-        if (!fetchLive(gQuery, gLive) && gLive.error[0] == 0)
+        if (!fetchLive(gSettings, gLive) && gLive.error[0] == 0)
           gLastFetchMs = millis() - FETCH_INTERVAL_S * 1000UL;  // clock was just set: refetch now
       }
       if (gInfoUntil && (int32_t)(millis() - gInfoUntil) < 0) break;

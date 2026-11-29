@@ -75,7 +75,8 @@ def alert_ring(img):
     d.ellipse((7, 7, 152, 152), fill=bg)
 
 
-def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wifi=True, zone="EST", nxt=None):
+def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wifi=True, zone="EST", nxt=None,
+          trackword="Trk", route=""):
     bg = rgb565(urgency(minutes))
     fg = text_on(urgency(minutes))
     img = Image.new("RGB", (W, H), bg)
@@ -102,8 +103,10 @@ def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wif
         bottom = f"{dep} +{late} late"
     elif nxt and int(minutes) <= RED:
         bottom = f"Next {nxt}"
+    elif route:
+        bottom = f"{route} {term}"
     elif track:
-        bottom = f"{dep} Trk {track}"
+        bottom = f"{dep} {trackword} {track}"
     else:
         bottom = f"{dep} {term}"
         if FONTS.width(bottom, 2) > width_for(138, 14) and not (nxt and int(minutes) <= RED):
@@ -201,6 +204,15 @@ def main(out_dir, logo_png=None):
         (board(29, "9:18", "9:47", "GCT"), "9:18  under 5 min: skipped,\nthe 9:47 is shown: relax"),
         (board(15, "9:32", "9:47", "GCT"), "9:32  leave now\nfor the 9:47"),
     ], out_dir / "round-two-trains.png")
+    sheet([
+        (board(13, "16:01", "16:14", "", zone="GMT", track="6", trackword="Plat"),
+         "London: Victoria line\nOxford Circus, platform 6"),
+        (board(8, "16:04", "16:12", "Walthamstow Central", zone="GMT", nxt="16:15"),
+         "Red: the next train\nis offered"),
+        (board(24, "16:02", "16:26", "Stoke Newington", zone="GMT", route="73"), "London: buses at Stop OP\n(the 73 is next)"),
+        (board(12, "11:03", "11:15", "Harvard"), "Boston bus 1\nto Harvard"),
+        (qr_screen("http://192.168.1.42/", "STOP?"), "Search providers:\npick the stop online"),
+    ], out_dir / "round-london-bus.png", cols=5)
     sheet([
         (board(12, "7:41", "7:53", "Penn", zone="EDT"), "LIRR, Woodmere\n(summer: EDT)"),
         (board(18, "8:02", "8:20", "South Sta"), "MBTA, Needham Center\n(long name: time dropped)"),

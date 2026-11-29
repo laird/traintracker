@@ -9,7 +9,11 @@
 #include "gtfs_rt.h"  // ByteSource
 #include "network.h"
 
-// Build the predictions URL for the query (station, line, direction).
+// Predictions URL for a stop. routes: route id(s) ("" = any, '|' or ','
+// separated); routeType: "2" commuter rail, "" = any; directionId -1 = any.
+bool mbtaUrl(const char* stop, const char* routes, const char* routeType, int directionId, char* out, size_t cap);
+
+// The same for a commuter-rail query (station, line, direction).
 bool mbtaPredictionsUrl(const Resolved& q, char* out, size_t cap);
 
 struct MbtaResult {
@@ -22,6 +26,10 @@ struct MbtaResult {
 // into out (sorted, <= cap).
 MbtaResult parseMbtaPredictions(ByteSource& src, const Resolved& q, int64_t notBefore, Departure* out, int* n,
                                 int cap);
+// General form: net (may be null) maps route ids to lines and headsigns to
+// stations; line >= 0 keeps one line; wantDirection >= 0 keeps one direction_id.
+MbtaResult parseMbtaPredictions(ByteSource& src, const NetData* net, int line, int wantDirection, int64_t notBefore,
+                                Departure* out, int* n, int cap);
 
 // "2026-11-29T09:53:00-05:00" -> unix time; 0 if it can't be parsed.
 int64_t parseIso8601(const char* s);

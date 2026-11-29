@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "network.h"
+#include "provider.h"
 
 namespace {
 void copyStr(char* dst, size_t cap, const char* src) {
@@ -16,22 +17,60 @@ uint8_t minutes(const char* v) {
   int n = atoi(v);
   return (uint8_t)(n < 0 ? 0 : n > 255 ? 255 : n);
 }
+struct CredTable {
+  const CredField* fields[kMaxCredFields];
+  int n = 0;
+  CredTable() {
+    for (int i = 0; i < numProviders(); i++) {
+      const CredField* f;
+      int m = providerAt(i).credFields(&f);
+      for (int j = 0; j < m; j++) {
+        bool dup = false;  // shared between providers (e.g. the MBTA key)
+        for (int k = 0; k < n && !dup; k++) dup = !strcmp(fields[k]->key, f[j].key);
+        if (!dup && n < kMaxCredFields) fields[n++] = &f[j];
+      }
+    }
+  }
+};
+const CredTable& credTable() {
+  static CredTable t;
+  return t;
+}
 }  // namespace
+
+int numCredFields() { return credTable().n; }
+const CredField& credFieldAt(int i) { return *credTable().fields[i]; }
+int credFieldIndex(const char* key) {
+  for (int i = 0; i < credTable().n; i++)
+    if (!strcmp(credTable().fields[i]->key, key)) return i;
+  return -1;
+}
+
+CredValues credsFor(const Settings& s, const Provider& p) {
+  CredValues v;
+  const CredField* f;
+  int m = p.credFields(&f);
+  for (int j = 0; j < m && j < 4; j++) {
+    int i = credFieldIndex(f[j].key);
+    if (i >= 0) v.v[j] = s.creds[i];
+  }
+  return v;
+}
 
 void applyFormField(Settings& s, const char* key, const char* value) {
   if (!strcmp(key, "ssid")) {
     if (strcmp(s.ssid, value) != 0) s.password[0] = 0;  // new network: don't reuse the old password
     copyStr(s.ssid, sizeof s.ssid, value);
-  } else if (!strcmp(key, "njt_user")) {
-    if (strcmp(s.njtUser, value) != 0) s.njtPassword[0] = 0;
-    copyStr(s.njtUser, sizeof s.njtUser, value);
-  } else if (!strcmp(key, "njt_password")) {
-    if (*value) copyStr(s.njtPassword, sizeof s.njtPassword, value);
+  } else if (credFieldIndex(key) >= 0) {
+    int i = credFieldIndex(key);
+    if (*value || !credFieldAt(i).secret) copyStr(s.creds[i], sizeof s.creds[i], value);  // blank secret = keep
   } else if (!strcmp(key, "password")) {
     if (*value) copyStr(s.password, sizeof s.password, value);  // blank = keep the saved one
   }
   else if (!strcmp(key, "agency")) copyStr(s.query.agency, sizeof s.query.agency, value);
   else if (!strcmp(key, "stop")) copyStr(s.query.stop, sizeof s.query.stop, value);
+  else if (!strcmp(key, "stop_name")) copyStr(s.query.stopName, sizeof s.query.stopName, value);
+  else if (!strcmp(key, "dirf")) copyStr(s.query.dir, sizeof s.query.dir, value);
   else if (!strcmp(key, "route")) copyStr(s.query.route, sizeof s.query.route, value);
   else if (!strcmp(key, "dir")) s.query.inbound = strcmp(value, "out") != 0;
   else if (!strcmp(key, "too_late")) s.timing.tooLate = minutes(value);
@@ -43,9 +82,16 @@ void applyFormField(Settings& s, const char* key, const char* value) {
 
 const char* validateSettings(Settings& s) {
   s.timing.normalize();
-  if (!agencyByKey(s.query.agency)) return "Please pick a railroad.";
-  if (resolve(s.query).station < 0) return "Please pick a station.";
-  if (!queryValid(s.query)) s.query.route[0] = 0;  // line doesn't stop there: watch every line
+  const Provider* p = providerByKey(s.query.agency);
+  if (!p) return "Please pick a city and transit system.";
+  if (p->timetable()) {
+    if (resolve(s.query).station < 0) return "Please pick a station.";
+    if (!queryValid(s.query)) s.query.route[0] = 0;  // line doesn't stop there: watch every line
+    s.query.dir[0] = 0;
+    s.query.stopName[0] = 0;
+  }
+  // Search providers: the stop may still be empty -- it can be picked once the
+  // tracker is online (the search needs the internet).
   if (!s.hasWifi()) return "Please pick a Wi-Fi network.";
   return nullptr;
 }

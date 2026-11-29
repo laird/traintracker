@@ -14,10 +14,14 @@ struct BoardView {
   time_t now = 0;
   const Settings* settings = nullptr;
   const char* stationName = "";  // for the big screens' header
-  const char* hubName = "";      // "NYC", "Boston"
+  const char* hubName = "";      // "NYC", "Boston" ("" for search providers)
+  const char* trackWord = "Trk";  // "Trk 4", "Plat 6"
+  const char* emptyDetail = "None in the timetable";  // shown when there's no train
 };
 
 void displayBegin();
+// 24-hour clock (London) instead of 12-hour (New York, Boston).
+void displaySetClock24(bool on);
 // The round Train Tracker logo (power-on); caption shown under it on big screens.
 void displayLogo(const char* caption);
 // Two lines of text on black, centered.

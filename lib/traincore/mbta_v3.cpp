@@ -63,35 +63,49 @@ int64_t parseIso8601(const char* s) {
   return daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se - offset;
 }
 
-bool mbtaPredictionsUrl(const Resolved& q, char* out, size_t cap) {
-  if (!q.ok()) return false;
-  const NetData& net = *q.net;
-  char route[48] = "";
-  if (q.line >= 0) {
-    snprintf(route, sizeof route, "&filter%%5Broute%%5D=%s", net.lines[q.line].id);
-    for (char* c = route; *c; c++)
+bool mbtaUrl(const char* stop, const char* routes, const char* routeType, int directionId, char* out, size_t cap) {
+  char extra[96] = "";
+  size_t e = 0;
+  if (routes && *routes) {
+    e += snprintf(extra + e, sizeof extra - e, "&filter%%5Broute%%5D=%s", routes);
+    for (char* c = extra; *c; c++)
       if (*c == '|') *c = ',';  // several route ids: MBTA takes a comma list
   }
-  int dir = q.inbound ? net.inboundDirectionId : 1 - net.inboundDirectionId;
+  if (routeType && *routeType && e < sizeof extra)
+    e += snprintf(extra + e, sizeof extra - e, "&filter%%5Broute_type%%5D=%s", routeType);
+  if (directionId >= 0 && e < sizeof extra)
+    snprintf(extra + e, sizeof extra - e, "&filter%%5Bdirection_id%%5D=%d", directionId);
   int n = snprintf(out, cap,
-                   "https://api-v3.mbta.com/predictions?filter%%5Bstop%%5D=%s&filter%%5Broute_type%%5D=2"
-                   "&filter%%5Bdirection_id%%5D=%d%s&include=trip,schedule,stop&sort=departure_time"
+                   "https://api-v3.mbta.com/predictions?filter%%5Bstop%%5D=%s%s&include=trip,schedule,stop"
+                   "&sort=departure_time"
                    "&fields%%5Bprediction%%5D=departure_time,status,schedule_relationship,direction_id"
                    "&fields%%5Btrip%%5D=headsign&fields%%5Bschedule%%5D=departure_time"
                    "&fields%%5Bstop%%5D=platform_code&page%%5Blimit%%5D=10",
-                   net.stations[q.station].id, dir, route);
+                   stop, extra);
   return n > 0 && (size_t)n < cap;
+}
+
+bool mbtaPredictionsUrl(const Resolved& q, char* out, size_t cap) {
+  if (!q.ok()) return false;
+  const NetData& net = *q.net;
+  int dir = q.inbound ? net.inboundDirectionId : 1 - net.inboundDirectionId;
+  return mbtaUrl(net.stations[q.station].id, q.line >= 0 ? net.lines[q.line].id : "", "2", dir, out, cap);
 }
 
 MbtaResult parseMbtaPredictions(ByteSource& src, const Resolved& q, int64_t notBefore, Departure* out, int* n,
                                 int cap) {
-  MbtaResult res;
   if (!q.ok()) {
+    MbtaResult res;
     res.error = "bad query";
     return res;
   }
-  const NetData& net = *q.net;
+  int want = q.inbound ? q.net->inboundDirectionId : 1 - q.net->inboundDirectionId;
+  return parseMbtaPredictions(src, q.net, q.line, want, notBefore, out, n, cap);
+}
 
+MbtaResult parseMbtaPredictions(ByteSource& src, const NetData* net, int line, int wantDirection, int64_t notBefore,
+                                Departure* out, int* n, int cap) {
+  MbtaResult res;
   JsonDocument filter;
   JsonObject fd = filter["data"].add<JsonObject>();
   fd["id"] = true;
@@ -137,7 +151,7 @@ MbtaResult parseMbtaPredictions(ByteSource& src, const Resolved& q, int64_t notB
     if (!strcmp(rel, "CANCELLED") || !strcmp(rel, "SKIPPED") || !strcmp(status, "Departed") ||
         !strncmp(status, "Cancel", 6))
       continue;
-    if (!a["direction_id"].isNull() && ((int)a["direction_id"] == net.inboundDirectionId) != q.inbound) continue;
+    if (wantDirection >= 0 && !a["direction_id"].isNull() && (int)a["direction_id"] != wantDirection) continue;
 
     Departure d;
     d.dep = parseIso8601(depStr);
@@ -149,8 +163,12 @@ MbtaResult parseMbtaPredictions(ByteSource& src, const Resolved& q, int64_t notB
     for (int i = 0; i < *n && !dup; i++) dup = out[i].live && !strcmp(out[i].trip, d.trip);
     if (dup) continue;
     copyStr(d.status, sizeof d.status, status);
-    d.line = (int8_t)lineIndex(net, p["relationships"]["route"]["data"]["id"] | "");
-    if (q.line >= 0 && d.line != q.line) continue;
+    const char* routeId = p["relationships"]["route"]["data"]["id"] | "";
+    if (!net && strlen(routeId) < sizeof d.routeLabel) copyStr(d.routeLabel, sizeof d.routeLabel, routeId);  // "1", "SL1"
+    if (net) {
+      d.line = (int8_t)lineIndex(*net, routeId);
+      if (line >= 0 && d.line != line) continue;
+    }
 
     JsonObjectConst sched = included("schedule", p["relationships"]["schedule"]["data"]["id"]);
     int64_t schedDep = parseIso8601(sched["departure_time"] | (const char*)nullptr);
@@ -160,10 +178,10 @@ MbtaResult parseMbtaPredictions(ByteSource& src, const Resolved& q, int64_t notB
     copyStr(d.track, sizeof d.track, stop["platform_code"] | "");
 
     const char* headsign = included("trip", tripId)["headsign"] | "";
-    int term = stationByName(net, headsign);
+    int term = net ? stationByName(*net, headsign) : -1;
     if (term >= 0) {
       d.term = (uint8_t)term;
-      copyStr(d.dest, sizeof d.dest, net.stations[term].shortName);
+      copyStr(d.dest, sizeof d.dest, net->stations[term].shortName);
     } else {
       copyStr(d.dest, sizeof d.dest, headsign);
     }

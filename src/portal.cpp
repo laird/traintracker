@@ -8,6 +8,8 @@
 #include "config.h"
 #include "feed.h"
 #include "network.h"
+#include "provider.h"
+#include "settings.h"
 #include "store.h"
 
 namespace {
@@ -82,17 +84,27 @@ button.link{background:none;color:var(--accent);width:auto;padding:4px 0;font-we
 <input id="pw" name="password" type="password" maxlength="64" autocomplete="off">
 <div class="hint" id="pwhint"></div>
 </fieldset>
-<fieldset><legend>Train</legend>
-<label for="agency">Railroad</label><select id="agency" name="agency"></select>
+<fieldset><legend>Train or bus</legend>
+<div class="row"><div><label for="city">City</label><select id="city"></select></div>
+<div style="flex:2"><label for="agency">Transit</label><select id="agency" name="agency"></select></div></div>
 <div class="hint" id="agencyhint"></div>
-<div id="njt" style="display:none"><label for="nu">NJ Transit API user name</label>
-<input id="nu" name="njt_user" autocomplete="off" maxlength="47">
-<label for="np">NJ Transit API password</label><input id="np" name="njt_password" type="password" autocomplete="off" maxlength="63">
-<div class="hint">From your developer account at developer.njtransit.com. Optional: without it, NJ Transit runs on its timetable.</div></div>
-<label for="line">Line</label><select id="line" name="route"></select>
-<label for="stop">Station</label><select id="stop" name="stop"></select>
+<div id="creds"></div>
+<div id="tt">
+<label for="line">Line</label><select id="line"></select>
+<label for="stop">Station</label><select id="stop"></select>
 <label class="radio"><input type="radio" name="dir" value="in"><span><span id="inlabel">Toward the city</span><small id="indest"></small></span></label>
 <label class="radio"><input type="radio" name="dir" value="out"><span><span id="outlabel">Away from the city</span><small id="outdest"></small></span></label>
+</div>
+<div id="srch" style="display:none">
+<div class="hint" id="current"></div>
+<label for="q">Find a stop</label>
+<div class="row"><div style="flex:3"><input id="q" autocomplete="off"></div><div><button type="button" id="go">Search</button></div></div>
+<select id="results" style="display:none;margin-top:8px"></select>
+<select id="choices" style="display:none;margin-top:8px"></select>
+<div class="hint" id="found"></div>
+</div>
+<input type="hidden" name="stop" id="hstop"><input type="hidden" name="stop_name" id="hname">
+<input type="hidden" name="route" id="hroute"><input type="hidden" name="dirf" id="hdir">
 </fieldset>
 <fieldset><legend>When to leave</legend>
 <div class="hint" style="margin-top:0">All in minutes before the train leaves (the ring: minutes behind schedule, 0 = off).</div>
@@ -114,20 +126,50 @@ function nets(list,cur){const s=$('net');s.innerHTML='';let found=false;
  if(cur&&!found)opt(s,cur,cur+' (saved)',true);opt(s,'','Other network...',!list.length&&!cur);pickNet()}
 function pickNet(){const v=$('net').value;$('ssid').style.display=v?'none':'block';if(v)$('ssid').value=v;
  const keep=D.cfg.hasPassword&&v===D.cfg.ssid;$('pw').placeholder=keep?'(unchanged)':'';$('pwhint').textContent=keep?'Leave blank to keep the saved password.':''}
-function agency(){const a=$('agency').value,info=D.agencies.find(x=>x[0]===a);
- $('njt').style.display=a==='njt'?'block':'none';
- $('agencyhint').textContent=a==='njt'?(D.cfg.hasNjtPassword?'Live data with your NJ Transit API account.':'Add your NJ Transit API login below for live data.'):'';
- if(a==='njt'){$('nu').value=D.cfg.njtUser;$('np').placeholder=D.cfg.hasNjtPassword?'(unchanged)':''}
- fetch('/api/stations?agency='+a).then(r=>r.json()).then(d=>{S=d;const keep=first&&a===D.cfg.agency;
-  $('line').innerHTML='';opt($('line'),'','Any line',keep&&D.cfg.route==='');
-  d.lines.forEach(l=>opt($('line'),l[0],l[1],keep&&l[0]===D.cfg.route));
-  $('inlabel').textContent='Toward '+d.hub;$('outlabel').textContent='Away from '+d.hub;
-  stations(keep?D.cfg.stop:'');first=false})}  // another railroad: its own ids, start from its first station
+function prov(){return D.providers.find(p=>p.key===$('agency').value)}
+function cities(){const c=$('city').value,s=$('agency');s.innerHTML='';
+ D.providers.filter(p=>p.city===c).forEach(p=>opt(s,p.key,p.name,p.key===D.cfg.agency));agency()}
+function creds(p){const box=$('creds');box.innerHTML='';
+ p.creds.forEach(f=>{const l=document.createElement('label');l.textContent=f.label;const i=document.createElement('input');
+  i.name=f.key;i.autocomplete='off';i.maxLength=63;if(f.secret){i.type='password';if(f.has)i.placeholder='(unchanged)'}else i.value=f.value||'';
+  box.appendChild(l);box.appendChild(i)})}
+let pick=null;
+function agency(){const p=prov(),same=p.key===D.cfg.agency;creds(p);pick=null;
+ const missing=p.creds.some(f=>f.required&&!f.has&&!f.value);
+ $('tt').style.display=p.timetable?'block':'none';$('srch').style.display=p.timetable?'none':'block';
+ if(p.timetable){
+  $('agencyhint').textContent=missing?'Add your login below for live data; without it, the built-in timetable is used.':'';
+  fetch('/api/stations?agency='+p.key).then(r=>r.json()).then(d=>{S=d;const keep=first&&same;
+   $('line').innerHTML='';opt($('line'),'','Any line',keep&&D.cfg.route==='');
+   d.lines.forEach(l=>opt($('line'),l[0],l[1],keep&&l[0]===D.cfg.route));
+   $('inlabel').textContent='Toward '+d.hub;$('outlabel').textContent='Away from '+d.hub;
+   stations(keep?D.cfg.stop:'');first=false})  // another railroad: its own ids, start from its first station
+ }else{
+  first=false;$('q').placeholder=p.search;$('results').style.display=$('choices').style.display='none';$('found').textContent='';
+  $('current').textContent=same&&D.cfg.stop?'Now showing: '+D.cfg.stopName+(D.cfg.route?' ('+D.cfg.route+')':'')+'. Search to change it.':'';
+  $('agencyhint').textContent=D.online?'Departures come live from the internet.':
+   'Stop search needs the internet: save your Wi-Fi first, then pick the stop at http://traintracker.local/';
+ }}
 function stations(want){const li=$('line').selectedIndex-1,s=$('stop'),cur=want===undefined?s.value:want;s.innerHTML='';
  S.stations.forEach(x=>{if(li<0||x[2]&(1<<li))opt(s,x[0],x[1],x[0]===cur)});dirs()}
 function dirs(){const q='agency='+$('agency').value+'&stop='+encodeURIComponent($('stop').value)+'&route='+encodeURIComponent($('line').value);
  fetch('/api/directions?'+q).then(r=>r.json()).then(d=>{$('indest').textContent=d.in.length?'to '+d.in.join(', '):'no trains';
   $('outdest').textContent=d.out.length?'to '+d.out.join(', '):'no trains'})}
+function list(sel,items,first){sel.innerHTML='';opt(sel,'',first,true);items.forEach((x,i)=>opt(sel,i,x.label,false));sel.style.display=items.length?'block':'none'}
+let R=[],C=[];
+function search(){const q=$('q').value.trim();if(!q)return;$('found').textContent='Searching...';pick=null;$('choices').style.display='none';
+ fetch('/api/search?agency='+$('agency').value+'&q='+encodeURIComponent(q)).then(r=>r.json()).then(d=>{R=d.results||[];
+  $('found').textContent=d.error?(d.error==='offline'?'The tracker is not online yet: save your Wi-Fi first.':'Nothing found ('+d.error+').'):'';
+  list($('results'),R,R.length+' found: pick one')})}
+function chosen(c){pick=c;$('found').textContent='Selected: '+c.name+(c.label&&c.label!==c.name?' — '+c.label:'')}
+$('results').onchange=(()=>{const r=R[$('results').value];if(!r)return;
+ if(!r.group){chosen(r);$('choices').style.display='none';return}
+ $('found').textContent='Loading...';
+ fetch('/api/options?agency='+$('agency').value+'&stop='+encodeURIComponent(r.stop)+'&name='+encodeURIComponent(r.name)).then(x=>x.json()).then(d=>{
+  C=d.results||[];$('found').textContent=d.error?'Could not load ('+d.error+').':'';list($('choices'),C,'Platform, direction or side of the road')})});
+$('choices').onchange=()=>{const c=C[$('choices').value];if(c&&c.group){$('results').value='';R=[c];$('results').innerHTML='';
+  opt($('results'),0,c.label,true);$('results').onchange()}else if(c)chosen(c)};
+$('go').onclick=search;$('q').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();search()}};
 function legend(){const v=id=>Math.max(0,parseInt($(id).value)||0);
  const lf=Math.max(1,v('lf')),lt=Math.max(lf,v('lt')),tl=Math.min(v('tl'),lf),gr=Math.max(lt,v('gr')),lr=v('lr'),d='–';
  const segs=[['skip','Skip','<'+tl,0,tl],['r','Run!',tl+d+(lf-1),tl,lf],['g','Leave',lf+d+lt,lf,lt+1],
@@ -135,18 +177,22 @@ function legend(){const v=id=>Math.max(0,parseInt($(id).value)||0);
  $('bar').innerHTML=segs.filter(s=>s[4]>s[3]).map(s=>'<span class="'+s[0]+'" style="flex:'+(s[4]-s[3])+'"><b>'+s[1]+'</b>'+s[2]+'</span>').join('');
  $('summary').textContent='Green means leave now: '+lf+d+lt+' minutes before the train. Trains under '+tl+' minutes are skipped; '+
   'while a train is red the screen names the next one. '+(lr?'A yellow ring means a train is '+lr+'+ minutes late.':'No late-train ring.')}
-fetch('/api/config').then(r=>r.json()).then(d=>{D=d;const c=d.cfg;let region='';let grp;
- d.agencies.forEach(a=>{if(a[2]!==region){region=a[2];grp=document.createElement('optgroup');grp.label=region==='BOS'?'Boston':'New York';$('agency').appendChild(grp)}
-  opt(grp,a[0],a[1],a[0]===c.agency)});agency();
+fetch('/api/config').then(r=>r.json()).then(d=>{D=d;const c=d.cfg;
+ const city=(d.providers.find(p=>p.key===c.agency)||d.providers[0]).city;
+ d.cities.forEach(x=>opt($('city'),x[0],x[1],x[0]===city));cities();
  document.querySelector('input[name=dir][value='+(c.inbound?'in':'out')+']').checked=true;
  $('tl').value=c.tooLate;$('lf').value=c.leaveFrom;$('lt').value=c.leaveTo;$('gr').value=c.getReady;$('lr').value=c.lateRing;legend();nets(d.networks,c.ssid);
  if(!d.networks.length)$('rescan').click()});  // first scan may still be running
-$('net').onchange=pickNet;$('agency').onchange=agency;$('line').onchange=()=>stations();$('stop').onchange=dirs;
+$('net').onchange=pickNet;$('city').onchange=cities;$('agency').onchange=agency;$('line').onchange=()=>stations();$('stop').onchange=dirs;
 ['tl','lf','lt','gr','lr'].forEach(id=>$(id).oninput=legend);
 $('rescan').onclick=()=>{const was=$('net').value,typed=$('ssid').value;$('rescan').textContent='Scanning...';
  fetch('/api/scan').then(r=>r.json()).then(l=>{nets(l,was||D.cfg.ssid);if(!was){$('net').value='';pickNet();$('ssid').value=typed}
  $('rescan').textContent='Scan again'})};
-$('f').onsubmit=()=>{if($('net').value)$('ssid').value=$('net').value;return true};
+$('f').onsubmit=()=>{if($('net').value)$('ssid').value=$('net').value;const p=prov(),c=D.cfg,same=p.key===c.agency;
+ if(p.timetable){$('hstop').value=$('stop').value;$('hroute').value=$('line').value;$('hname').value='';$('hdir').value=''}
+ else if(pick){$('hstop').value=pick.stop;$('hname').value=pick.name;$('hroute').value=pick.route;$('hdir').value=pick.dir}
+ else{$('hstop').value=same?c.stop:'';$('hname').value=same?c.stopName:'';$('hroute').value=same?c.route:'';$('hdir').value=same?c.dirf:''}
+ return true};
 </script></body></html>)HTML";
 
 String jsonEscape(const char* s) {
@@ -200,22 +246,85 @@ void handleLogo() {
 void handleConfig() {
   const Settings& s = *gSettings;
   String out;
-  out.reserve(1500);
+  out.reserve(2500);
   out += "{\"cfg\":{\"ssid\":\"" + jsonEscape(s.ssid) + "\",\"hasPassword\":" + (s.password[0] ? "true" : "false") +
          ",\"agency\":\"" + jsonEscape(s.query.agency) + "\",\"stop\":\"" + jsonEscape(s.query.stop) +
-         "\",\"route\":\"" + jsonEscape(s.query.route) + "\",\"inbound\":" + (s.query.inbound ? "true" : "false") +
-         ",\"njtUser\":\"" + jsonEscape(s.njtUser) + "\",\"hasNjtPassword\":" + (s.njtPassword[0] ? "true" : "false") +
+         "\",\"stopName\":\"" + jsonEscape(s.query.stopName) + "\",\"route\":\"" + jsonEscape(s.query.route) +
+         "\",\"dirf\":\"" + jsonEscape(s.query.dir) + "\",\"inbound\":" + (s.query.inbound ? "true" : "false") +
          ",\"tooLate\":" + s.timing.tooLate + ",\"leaveFrom\":" + s.timing.leaveFrom + ",\"leaveTo\":" + s.timing.leaveTo +
-         ",\"getReady\":" + s.timing.getReady + ",\"lateRing\":" + s.timing.lateRing + "},\"agencies\":[";
-  for (int i = 0; i < numAgencies(); i++) {
-    const NetData& a = agencyAt(i);
+         ",\"getReady\":" + s.timing.getReady + ",\"lateRing\":" + s.timing.lateRing + "},\"cities\":[";
+  for (int i = 0; i < numCities(); i++) {
     if (i) out += ',';
-    out += "[\"" + String(a.key) + "\",\"" + jsonEscape(a.name) + "\",\"" + a.region + "\"," +
-           (hasLiveData(a) ? "true" : "false") + "]";
+    out += "[\"" + String(cityAt(i).key) + "\",\"" + jsonEscape(cityAt(i).name) + "\"]";
   }
-  out += "],\"networks\":" + networksJson() + "}";
+  out += "],\"providers\":[";
+  for (int i = 0; i < numProviders(); i++) {
+    Provider& p = providerAt(i);
+    if (i) out += ',';
+    out += "{\"key\":\"" + String(p.key()) + "\",\"name\":\"" + jsonEscape(p.name()) + "\",\"city\":\"" + p.cityKey() +
+           "\",\"timetable\":" + (p.timetable() ? "true" : "false") + ",\"search\":\"" +
+           jsonEscape(p.searchHint() ? p.searchHint() : "") + "\",\"creds\":[";
+    // Login/key fields for this provider only; secrets are never sent back.
+    const CredField* f;
+    int m = p.credFields(&f);
+    for (int j = 0; j < m; j++) {
+      int idx = credFieldIndex(f[j].key);
+      const char* value = idx >= 0 ? s.creds[idx] : "";
+      if (j) out += ',';
+      out += "{\"key\":\"" + String(f[j].key) + "\",\"label\":\"" + jsonEscape(f[j].label) + "\",\"secret\":" +
+             (f[j].secret ? "true" : "false") + ",\"required\":" + (f[j].required ? "true" : "false") +
+             ",\"has\":" + (value[0] ? "true" : "false") + ",\"value\":\"" +
+             (f[j].secret ? String() : jsonEscape(value)) + "\"}";
+    }
+    out += "]}";
+  }
+  out += "],\"online\":" + String(WiFi.status() == WL_CONNECTED ? "true" : "false") +
+         ",\"networks\":" + networksJson() + "}";
   server.send(200, "application/json", out);
 }
+
+String choicesJson(const StopChoice* c, int n, const char* error) {
+  String out = "{";
+  if (error) out += "\"error\":\"" + jsonEscape(error) + "\",";
+  out += "\"results\":[";
+  for (int i = 0; i < n; i++) {
+    if (i) out += ',';
+    out += "{\"stop\":\"" + jsonEscape(c[i].stop) + "\",\"name\":\"" + jsonEscape(c[i].name) + "\",\"route\":\"" +
+           jsonEscape(c[i].route) + "\",\"dir\":\"" + jsonEscape(c[i].dir) + "\",\"label\":\"" +
+           jsonEscape(c[i].label) + "\",\"group\":" + (c[i].needsOptions ? "true" : "false") + "}";
+  }
+  return out + "]}";
+}
+
+// Search providers: /api/search?agency=tfl&q=oxford -> stops; /api/options?agency=&stop=&name= -> platforms.
+void handleSearchOrOptions(bool options) {
+  Provider* p = providerByKey(server.arg("agency").c_str());
+  if (!p || !p->searchHint()) {
+    server.send(404, "application/json", "{\"error\":\"not searchable\",\"results\":[]}");
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED) {  // setup network only: no internet yet
+    server.send(200, "application/json", "{\"error\":\"offline\",\"results\":[]}");
+    return;
+  }
+  const int cap = 80;
+  StopChoice* found = new StopChoice[cap];  // ~20 KB, only while searching
+  const char* error = nullptr;
+  int n;
+  if (options) {
+    StopChoice group;
+    strncpy(group.stop, server.arg("stop").c_str(), sizeof group.stop - 1);
+    strncpy(group.name, server.arg("name").c_str(), sizeof group.name - 1);
+    n = p->options(group, credsFor(*gSettings, *p), deviceFetcher(), found, cap, &error);
+  } else {
+    n = p->search(server.arg("q").c_str(), credsFor(*gSettings, *p), deviceFetcher(), found, cap, &error);
+  }
+  String out = choicesJson(found, n, n ? nullptr : error);
+  delete[] found;
+  server.send(200, "application/json", out);
+}
+void handleSearch() { handleSearchOrOptions(false); }
+void handleOptions() { handleSearchOrOptions(true); }
 
 // Lines and stations of one railroad: {"hub":"NYC","lines":[[id,name]],"stations":[[id,name,lineMask]]}
 void handleStations() {
@@ -271,12 +380,13 @@ void handleScan() {
 
 void handleSave() {
   Settings s = *gSettings;
-  // ssid before password (see applyFormField).
-  static const char* const kOrder[] = {"ssid",      "password",   "agency",   "stop",     "route",
-                                       "dir",       "too_late",   "leave_from", "leave_to", "get_ready",
-                                       "late_ring", "njt_user",   "njt_password"};
-  for (const char* k : kOrder)
+  // ssid before password (see applyFormField), then everything else.
+  for (const char* k : {"ssid", "password"})
     if (server.hasArg(k)) applyFormField(s, k, server.arg(k).c_str());
+  for (int i = 0; i < server.args(); i++) {
+    String k = server.argName(i);
+    if (k != "ssid" && k != "password" && k != "plain") applyFormField(s, k.c_str(), server.arg(i).c_str());
+  }
   const char* err = validateSettings(s);
   if (err) {
     server.send(400, "text/html",
@@ -332,6 +442,8 @@ void portalBegin(Settings& settings, bool setupMode, const char* apSsid, const c
   server.on("/api/config", HTTP_GET, handleConfig);
   server.on("/api/stations", HTTP_GET, handleStations);
   server.on("/api/directions", HTTP_GET, handleDirections);
+  server.on("/api/search", HTTP_GET, handleSearch);
+  server.on("/api/options", HTTP_GET, handleOptions);
   server.on("/api/scan", HTTP_GET, handleScan);
   server.on("/save", HTTP_POST, handleSave);
   server.onNotFound(handleNotFound);

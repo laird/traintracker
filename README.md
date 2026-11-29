@@ -30,19 +30,37 @@ A timeline on the page shows the result as you type:
 The color follows the whole minutes on screen, so the number and the color
 always agree.
 
-**Railroads:**
+**Cities and transit systems:**
 
-| Region | Railroad | Lines | Live data |
-|---|---|---|---|
-| NYC | Metro-North | Hudson, Harlem, New Haven, New Canaan, Danbury, Waterbury | ✔ MTA feed |
-| NYC | Long Island Rail Road | all 12 branches | ✔ MTA feed |
-| NYC | NJ Transit | all 11 rail lines | ✔ with your NJ Transit API login* |
-| Boston | MBTA Commuter Rail | all 14 lines, including CapeFLYER | ✔ MBTA V3 API |
+| City | System | What | Stops | Live data |
+|---|---|---|---|---|
+| New York | Metro-North | 6 lines | 111 stations, built in | ✔ MTA feed |
+| New York | Long Island Rail Road | 12 branches | 125 stations, built in | ✔ MTA feed |
+| New York | NJ Transit | 11 rail lines | 164 stations, built in | ✔ with your NJ Transit API login* |
+| Boston | MBTA Commuter Rail | 14 lines | 148 stations, built in | ✔ MBTA V3 API |
+| Boston | MBTA bus & subway | every bus route, subway and Green Line | searched online | ✔ MBTA V3 API |
+| London | TfL | Tube, Elizabeth line, Overground, DLR, trams, buses | searched online | ✔ TfL Unified API |
+
+The railroads keep their stations and timetables in flash. They work even
+when live data is down, and they give the yellow late-train ring.
+
+Buses, subway and London have far too many stops to store. Instead:
+* **Setup:** you search for your stop on the setup page, through the
+  tracker.
+* **Departures:** they come live from the internet.
+* **Bus routes:** when several routes serve your stop, the screen shows
+  which one is coming ("73 Stoke Newington").
+* **Clock:** London shows 24-hour time with GMT/BST.
 
 \*NJ Transit only gives live data to registered developers. Register (free)
 at [developer.njtransit.com](https://developer.njtransit.com/), then enter
 the user name and password on the setup page. Without them, NJ Transit runs
 on its timetable.
+
+**More cities:** each system is one small "provider" file. See
+[docs/ADDING_A_CITY.md](docs/ADDING_A_CITY.md).
+
+![London and bus examples](docs/round-london-bus.png)
 
 **Boards:**
 * The default target is the **Waveshare ESP32-C3-LCD-0.71** (0.71" round,
@@ -103,9 +121,16 @@ aboard and Delayed (MBTA).
    page. If it doesn't, the screen shows a second code that opens
    `http://192.168.4.1/`. Choose:
    * your home Wi-Fi and its password
-   * the **railroad** (New York or Boston)
-   * the **line**, or "Any line"
-   * the **station**
+   * the **city** and **transit system**
+   * for a railroad: the **line** (or "Any line") and the **station**
+   * for buses, subway and London: **search** for your stop by name (London)
+     or route (Boston). Then pick the platform, or the side of the road. This
+     needs the internet, so during first-time setup you can save Wi-Fi first
+     and pick the stop afterwards. The tracker then shows a QR code that
+     opens its settings page.
+   * any **login or key** the system uses. Only that system's fields are
+     shown, such as the NJ Transit API login, or the optional free MBTA or
+     TfL keys.
    * the **direction**, labeled with where trains actually go, such as
      "Toward NYC: to Grand Central" or "Away: to Croton-Harmon,
      Poughkeepsie"

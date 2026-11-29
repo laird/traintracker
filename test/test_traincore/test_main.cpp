@@ -5,11 +5,14 @@
 #include <time.h>
 #include <unity.h>
 
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "gtfs_rt.h"
 #include "mbta_v3.h"
 #include "njt.h"
+#include "provider.h"
 #include "network.h"
 #include "settings.h"
 #include "urgency.h"
@@ -401,6 +404,184 @@ void test_njt_feed() {
   TEST_ASSERT_EQUAL_STRING("NY2", out[1].trip);
 }
 
+// ---- providers (with recorded HTTP responses) ------------------------------
+
+struct MockFetcher : Fetcher {
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> routes;  // URL substring -> body
+  std::vector<std::string> urls, bodies;
+  void on(const char* urlPart, std::vector<uint8_t> body) { routes.push_back({urlPart, std::move(body)}); }
+  void onText(const char* urlPart, const char* text) { on(urlPart, std::vector<uint8_t>(text, text + strlen(text))); }
+  int fetch(const HttpRequest& req, const Body& onBody) override {
+    urls.push_back(req.url);
+    bodies.push_back(req.body ? std::string(req.body, req.bodyLen) : "");
+    for (auto& r : routes)
+      if (strstr(req.url, r.first.c_str())) {
+        if (r.second.empty()) return 404;
+        MemorySource src(r.second.data(), r.second.size());
+        onBody(src, (int)r.second.size());
+        return 200;
+      }
+    return 404;
+  }
+};
+
+void test_registry() {
+  TEST_ASSERT_EQUAL(3, numCities());
+  TEST_ASSERT_EQUAL_STRING("GMT0BST,M3.5.0/1,M10.5.0", cityOf(*providerByKey("tfl")).tz);
+  TEST_ASSERT_EQUAL_STRING("Boston", cityOf(*providerByKey("mbtabus")).name);
+  for (int i = 0; i < numProviders(); i++) {
+    Provider& p = providerAt(i);
+    TEST_ASSERT_NOT_NULL(cityByKey(p.cityKey()));
+    TEST_ASSERT_TRUE(p.timetable() != nullptr || p.searchHint() != nullptr);  // one way to pick a stop
+  }
+  TEST_ASSERT_EQUAL(4, numCredFields());  // njtUser, njtPass, mbtaKey (shared), tflKey
+  char enc[64];
+  urlEncode("Oxford Circus & co/1", enc, sizeof enc);
+  TEST_ASSERT_EQUAL_STRING("Oxford%20Circus%20%26%20co%2F1", enc);
+}
+
+void test_provider_mnr_live() {
+  MockFetcher f;
+  f.on("mnr%2Fgtfs-mnr", readFile("test/data/mnr.pb"));
+  Departure out[8];
+  int n = 0;
+  LiveResult r = providerByKey("mnr")->live(Query(), CredValues(), f, 0, out, &n, 8);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+  TEST_ASSERT_EQUAL_UINT64(1795961462, r.feedTime);
+  TEST_ASSERT_GREATER_THAN(5, n);
+  TEST_ASSERT_EQUAL_STRING("GCT", out[0].dest);
+}
+
+void test_provider_njt_login_and_trips() {
+  Pb trips = feed({entity("NY1", {stu("125", 1000), stu("105", 4000)}, 0, "9", 0)});
+  MockFetcher f;
+  f.onText("getToken", R"({"Authenticated":"True","UserToken":"tok-123"})");
+  f.on("getTripUpdates", trips.b);
+  Provider& njt = *providerByKey("njt");
+  CredValues none, login;
+  TEST_ASSERT_FALSE(njt.hasLive(none));
+  login.v[0] = "me";
+  login.v[1] = "pw";
+  TEST_ASSERT_TRUE(njt.hasLive(login));
+  Departure out[4];
+  int n = 0;
+  LiveResult r = njt.live(query("njt", "125", "9", true), login, f, 0, out, &n, 4);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+  TEST_ASSERT_EQUAL(1, n);
+  TEST_ASSERT_EQUAL(2, (int)f.urls.size());  // login, then trips
+  TEST_ASSERT_NOT_NULL(strstr(f.bodies[0].c_str(), "name=\"username\"\r\n\r\nme\r\n"));
+  TEST_ASSERT_NOT_NULL(strstr(f.bodies[1].c_str(), "tok-123"));
+  // The token is reused.
+  n = 0;
+  njt.live(query("njt", "125", "9", true), login, f, 0, out, &n, 4);
+  TEST_ASSERT_EQUAL(3, (int)f.urls.size());
+}
+
+void test_provider_mbta_bus_search_and_live() {
+  MockFetcher f;
+  f.on("/routes?", readFile("test/data/mbta_routes.json"));
+  f.on("filter%5Broute%5D=1&filter%5Bdirection_id%5D=0&fields", readFile("test/data/mbta_stops_1_0.json"));
+  f.on("filter%5Broute%5D=1&filter%5Bdirection_id%5D=1&fields", readFile("test/data/mbta_stops_1_1.json"));
+  f.on("/predictions?filter%5Bstop%5D=2&filter%5Broute%5D=1", readFile("test/data/mbta_bus_pred.json"));
+  Provider& p = *providerByKey("mbtabus");
+  static StopChoice ch[80];
+  const char* err = nullptr;
+  int n = p.search("1", CredValues(), f, ch, 80, &err);
+  TEST_ASSERT_EQUAL_MESSAGE(48, n, err ? err : "");  // 24 stops each way
+  TEST_ASSERT_EQUAL_STRING("1", ch[0].route);
+  TEST_ASSERT_EQUAL_STRING("0", ch[0].dir);
+  TEST_ASSERT_EQUAL_STRING("1 to Harvard Square: Nubian", ch[0].label);
+  TEST_ASSERT_EQUAL_STRING("1", ch[30].dir);
+  TEST_ASSERT_FALSE(ch[0].needsOptions);
+
+  Query q;
+  strcpy(q.agency, "mbtabus");
+  strcpy(q.stop, "2");
+  strcpy(q.route, "1");
+  strcpy(q.dir, "0");
+  Departure out[8];
+  int m = 0;
+  LiveResult r = p.live(q, CredValues(), f, 0, out, &m, 8);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+  TEST_ASSERT_EQUAL(7, m);
+  TEST_ASSERT_EQUAL_STRING("Harvard", out[0].dest);
+  TEST_ASSERT_EQUAL_STRING("1", out[0].routeLabel);
+  TEST_ASSERT_NOT_NULL(strstr(f.urls.back().c_str(), "filter%5Bdirection_id%5D=0"));
+}
+
+bool tflParseArrivals(ByteSource& body, const Query& q, int64_t notBefore, Departure* out, int* n, int cap);
+
+void test_provider_tfl_search_and_options() {
+  MockFetcher f;
+  f.on("/StopPoint/Search/oxford%20circus", readFile("test/data/tfl_search_oxford.json"));
+  f.on("/StopPoint/940GZZLUOXC/Arrivals", readFile("test/data/tfl_arr_oxc.json"));
+  f.on("/StopPoint/490G000691", readFile("test/data/tfl_stop_busgroup.json"));
+  Provider& p = *providerByKey("tfl");
+  static StopChoice ch[40];
+  const char* err = nullptr;
+  int n = p.search("oxford circus", CredValues(), f, ch, 40, &err);
+  TEST_ASSERT_EQUAL_MESSAGE(6, n, err ? err : "");
+  TEST_ASSERT_EQUAL_STRING("940GZZLUOXC", ch[0].stop);
+  TEST_ASSERT_EQUAL_STRING("Oxford Circus", ch[0].name);  // " Underground Station" dropped
+  TEST_ASSERT_EQUAL_STRING("Oxford Circus (tube)", ch[0].label);
+  TEST_ASSERT_TRUE(ch[0].needsOptions);
+
+  // A Tube station: line + platform choices from the trains now running.
+  static StopChoice opt[40];
+  int m = p.options(ch[0], CredValues(), f, opt, 40, &err);
+  TEST_ASSERT_EQUAL(7, m);  // "All" + 6 platform/line pairs in the capture
+  TEST_ASSERT_EQUAL_STRING("All lines and platforms", opt[0].label);
+  bool victoriaNorth = false;
+  for (int i = 0; i < m; i++)
+    if (!strcmp(opt[i].route, "victoria") && !strcmp(opt[i].dir, "Northbound - Platform 6")) {
+      victoriaNorth = true;
+      TEST_ASSERT_EQUAL_STRING("Victoria \xC2\xB7 Northbound - Platform 6", opt[i].label);
+    }
+  TEST_ASSERT_TRUE(victoriaNorth);
+
+  // A bus stop pair: each side of the road.
+  StopChoice group;
+  strcpy(group.stop, "490G000691");
+  strcpy(group.name, "Oxford Circus Station");
+  m = p.options(group, CredValues(), f, opt, 40, &err);
+  TEST_ASSERT_EQUAL(2, m);
+  TEST_ASSERT_EQUAL_STRING("490010689KB", opt[0].stop);
+  TEST_ASSERT_EQUAL_STRING("Stop OP, towards Marble Arch", opt[0].label);
+  TEST_ASSERT_EQUAL_STRING("Stop OJ, towards Holborn Or King's Cross", opt[1].label);
+}
+
+void test_provider_tfl_live() {
+  MockFetcher f;
+  f.on("/Line/victoria/Arrivals/940GZZLUOXC", readFile("test/data/tfl_arr_oxc.json"));
+  f.on("/StopPoint/490010689KB/Arrivals", readFile("test/data/tfl_arr_bus.json"));
+  Provider& p = *providerByKey("tfl");
+  Query q;
+  strcpy(q.agency, "tfl");
+  strcpy(q.stop, "940GZZLUOXC");
+  strcpy(q.route, "victoria");
+  strcpy(q.dir, "Northbound - Platform 6");
+  Departure out[8];
+  int n = 0;
+  LiveResult r = p.live(q, CredValues(), f, 0, out, &n, 8);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+  TEST_ASSERT_EQUAL(4, n);  // 4 northbound Victoria trains in the capture
+  TEST_ASSERT_EQUAL_STRING("6", out[0].track);
+  for (int i = 1; i < n; i++) TEST_ASSERT_TRUE(out[i].dep >= out[i - 1].dep);
+  printf("Victoria northbound from Oxford Circus: to %s, %s, ...\n", out[0].dest, out[1].dest);
+
+  Query bus;
+  strcpy(bus.agency, "tfl");
+  strcpy(bus.stop, "490010689KB");
+  bus.route[0] = 0;  // any route (Query's defaults are Metro-North's)
+  n = 0;
+  r = p.live(bus, CredValues(), f, 0, out, &n, 8);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+  TEST_ASSERT_EQUAL(8, n);  // 16 arrivals, capped
+  TEST_ASSERT_EQUAL_STRING("", out[0].track);  // bus stop letters aren't tracks
+  TEST_ASSERT_EQUAL_STRING("73", out[0].routeLabel);
+  printf("Bus stop OP: %s to %s first\n", out[0].trip, out[0].dest);
+}
+
 // ---- timetables ------------------------------------------------------------
 
 void test_schedule_sunday_morning() {
@@ -527,12 +708,13 @@ void test_settings_form() {
   applyFormField(s, "password", "");
   TEST_ASSERT_EQUAL_STRING("", s.password);  // new network: cleared
 
-  applyFormField(s, "njt_user", "me");
-  applyFormField(s, "njt_password", "pw1");
-  applyFormField(s, "njt_password", "");
-  TEST_ASSERT_EQUAL_STRING("pw1", s.njtPassword);  // blank keeps it
-  applyFormField(s, "njt_user", "someone");
-  TEST_ASSERT_EQUAL_STRING("", s.njtPassword);  // new user: cleared
+  applyFormField(s, "njtUser", "me");
+  applyFormField(s, "njtPass", "pw1");
+  applyFormField(s, "njtPass", "");  // blank secret: keeps the saved one
+  CredValues njt = credsFor(s, *providerByKey("njt"));
+  TEST_ASSERT_EQUAL_STRING("me", njt[0]);
+  TEST_ASSERT_EQUAL_STRING("pw1", njt[1]);
+  TEST_ASSERT_EQUAL_STRING("", credsFor(s, *providerByKey("tfl"))[0]);
 
   applyFormField(s, "route", "6");  // Long Beach line ...
   applyFormField(s, "stop", "65");  // ... doesn't stop at Far Rockaway
@@ -541,6 +723,27 @@ void test_settings_form() {
   applyFormField(s, "stop", "nope");
   TEST_ASSERT_NOT_NULL(validateSettings(s));
   applyFormField(s, "agency", "amtrak");
+  TEST_ASSERT_NOT_NULL(validateSettings(s));
+}
+
+void test_settings_search_provider_form() {
+  // Exactly what the setup page posted for a London Tube platform.
+  Settings s;
+  strcpy(s.ssid, "HomeNet");
+  struct { const char* k; const char* v; } form[] = {
+      {"agency", "tfl"}, {"tflKey", ""}, {"dir", "in"}, {"stop", "940GZZLUOXC"}, {"stop_name", "Oxford Circus"},
+      {"route", "victoria"}, {"dirf", "Northbound - Platform 6"}, {"leave_from", "11"}, {"leave_to", "15"}};
+  for (auto& f : form) applyFormField(s, f.k, f.v);
+  TEST_ASSERT_NULL(validateSettings(s));
+  TEST_ASSERT_EQUAL_STRING("tfl", s.query.agency);
+  TEST_ASSERT_EQUAL_STRING("Oxford Circus", s.query.stopName);
+  TEST_ASSERT_EQUAL_STRING("Northbound - Platform 6", s.query.dir);
+  TEST_ASSERT_EQUAL_STRING("London", cityOf(*providerByKey(s.query.agency)).name);
+  // A search provider may be saved before a stop is picked (picked later, online).
+  applyFormField(s, "stop", "");
+  TEST_ASSERT_NULL(validateSettings(s));
+  // Unknown provider: refused.
+  applyFormField(s, "agency", "paris");
   TEST_ASSERT_NOT_NULL(validateSettings(s));
 }
 
@@ -639,6 +842,12 @@ int main() {
   RUN_TEST(test_njt_multipart);
   RUN_TEST(test_njt_token);
   RUN_TEST(test_njt_feed);
+  RUN_TEST(test_registry);
+  RUN_TEST(test_provider_mnr_live);
+  RUN_TEST(test_provider_njt_login_and_trips);
+  RUN_TEST(test_provider_mbta_bus_search_and_live);
+  RUN_TEST(test_provider_tfl_search_and_options);
+  RUN_TEST(test_provider_tfl_live);
   RUN_TEST(test_schedule_sunday_morning);
   RUN_TEST(test_schedule_after_midnight);
   RUN_TEST(test_schedule_late_evening_rolls_to_tomorrow);
@@ -647,6 +856,7 @@ int main() {
   RUN_TEST(test_common_destinations);
   RUN_TEST(test_station_lookup);
   RUN_TEST(test_settings_form);
+  RUN_TEST(test_settings_search_provider_form);
   RUN_TEST(test_wifi_qr_text);
   RUN_TEST(test_colors);
   RUN_TEST(test_late_threshold);

@@ -9,7 +9,9 @@ struct Query {
   char agency[8] = "mnr";  // "mnr", "lirr", "njt", "mbta"
   char stop[24] = "25";    // GTFS stop_id of the station (25 = Irvington)
   char route[24] = "1";    // GTFS route_id, "" = any line (1 = Hudson)
-  bool inbound = true;     // toward the city (NYC / Boston)
+  bool inbound = true;     // timetable providers: toward the city (NYC / Boston)
+  char stopName[48] = "";  // search providers: the stop's name as picked on the setup page
+  char dir[32] = "";       // search providers: direction/platform filter, "" = any
 };
 
 // One train leaving the origin station.
@@ -21,6 +23,7 @@ struct Departure {
   bool live = false;    // true = from live data, false = timetable
   char trip[40] = {0};  // trip id (live only)
   char dest[20] = {0};  // where it's going, for display ("GCT", "Babylon")
+  char routeLabel[8] = {0};  // bus route number etc. ("73", "SL1"); "" for trains
   // Live only, at the origin station:
   int32_t delaySec = 0;   // > 0 = running late
   char track[4] = {0};    // platform track, if announced

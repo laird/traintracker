@@ -135,14 +135,22 @@ void drawFit(const char* s, int x, int y, int font, int maxW) {
   g().drawString(buf, x, y, font);
 }
 
-// "9:22", "9:22 AM", "9:22 EST", "9:22 AM EDT" (New York / Boston time).
+bool gClock24 = false;  // the city's habit: 16:05 (London) or 4:05 PM (New York)
+
+// "9:22", "9:22 AM", "9:22 EST", "9:22 AM EDT"; or 24-hour "16:05 GMT".
 void fmtClock(time_t t, char* out, size_t cap, bool ampm, bool zone = false) {
   struct tm lt;
   localtime_r(&t, &lt);
+  if (gClock24) {
+    char tz[8] = "";
+    if (zone) strftime(tz, sizeof tz, " %Z", &lt);
+    snprintf(out, cap, "%d:%02d%s", lt.tm_hour, lt.tm_min, tz);
+    return;
+  }
   int h = lt.tm_hour % 12;
   if (h == 0) h = 12;
   char tz[8] = "";
-  if (zone) strftime(tz, sizeof tz, " %Z", &lt);  // EST or EDT, from TZ_INFO
+  if (zone) strftime(tz, sizeof tz, " %Z", &lt);  // EST/EDT, GMT/BST: the city's time zone
   if (ampm) snprintf(out, cap, "%d:%02d %s%s", h, lt.tm_min, lt.tm_hour < 12 ? "AM" : "PM", tz);
   else snprintf(out, cap, "%d:%02d%s", h, lt.tm_min, tz);
 }
@@ -271,7 +279,9 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
     fmtClock((time_t)v.trains[1].dep, next, sizeof next, false);
     snprintf(buf, sizeof buf, "Next %s", next);
   }
-  else if (t.live && t.track[0]) snprintf(buf, sizeof buf, "%s Trk %s", clock, t.track);
+  else if (t.routeLabel[0] && !v.settings->query.route[0])  // a stop several buses serve: which one
+    snprintf(buf, sizeof buf, "%s %s", t.routeLabel, destName(t));
+  else if (t.live && t.track[0]) snprintf(buf, sizeof buf, "%s %s %s", clock, v.trackWord, t.track);
   else snprintf(buf, sizeof buf, "%s %s", clock, destName(t));
   // A long destination: show it alone (the countdown already says when).
   if (d.textWidth(buf, 2) > widthFor(138, 14) && !offerNext && !(t.live && (t.bus() || isLate(t, v.settings->timing) || t.track[0])))
@@ -292,7 +302,10 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   d.setTextColor(fg, bg);
 
   // Header: where and which way, and the time.
-  snprintf(buf, sizeof buf, "%s %s %s", v.stationName, v.settings->query.inbound ? "to" : "from", v.hubName);
+  if (v.hubName[0])
+    snprintf(buf, sizeof buf, "%s %s %s", v.stationName, v.settings->query.inbound ? "to" : "from", v.hubName);
+  else
+    snprintf(buf, sizeof buf, "%s", v.stationName);
   fmtClock(v.now, t1, sizeof t1, true, true);
   d.setTextDatum(MR_DATUM);
   d.drawString(t1, W - 6, 12, 2);
@@ -345,13 +358,15 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
     d.drawString(buf, 6, fy, 2);
   }
   const char* src = !v.wifiOk ? "NO WIFI" : v.live ? "LIVE" : v.pastEnd ? "SCHED*" : "SCHED";
-  if (t.live && t.track[0]) snprintf(buf, sizeof buf, "Trk %s  %s", t.track, src);
+  if (t.live && t.track[0]) snprintf(buf, sizeof buf, "%s %s  %s", v.trackWord, t.track, src);
   else snprintf(buf, sizeof buf, "%s", src);
   d.setTextDatum(MR_DATUM);
   d.drawString(buf, W - 6, fy, 2);
 }
 
 }  // namespace
+
+void displaySetClock24(bool on) { gClock24 = on; }
 
 void displayBegin() {
 #ifdef LED_R_PIN
@@ -419,7 +434,7 @@ void displayInfo(const char* const* lines, int n) {
 
 void displayBoard(const BoardView& v) {
   if (v.count == 0) {
-    displayMessage("No trains", "None in the timetable");
+    displayMessage("No trains", v.emptyDetail);
     return;
   }
   // Whole minutes drive both the number and the color, so they always agree.

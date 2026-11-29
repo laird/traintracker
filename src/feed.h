@@ -1,8 +1,17 @@
 #pragma once
+// Live data on the device: runs the selected provider over HTTPS.
 #include "departure.h"
-#include "network.h"
+#include "provider.h"
+#include "settings.h"
 
-// Live departures for the configured station.
+// HTTPS requests for providers (WiFiClientSecure + Mozilla root CAs).
+class DeviceFetcher : public Fetcher {
+ public:
+  int fetch(const HttpRequest& req, const Body& onBody) override;
+};
+DeviceFetcher& deviceFetcher();
+
+// Live departures for the configured stop.
 struct LiveData {
   static const int kCap = 12;
   Departure trains[kCap];
@@ -11,13 +20,7 @@ struct LiveData {
   char error[40] = "";   // last failure, "" if the last fetch worked
 };
 
-// NJ Transit's live data needs the user's RailData API login (set at boot).
-void setNjtLogin(const char* user, const char* password);
-
-// Does this railroad have live data we can fetch (with the login we have)?
-bool hasLiveData(const NetData& net);
-
-// Download and decode live data (blocking, ~1-3 s). On success replaces
-// live.trains. If the clock is not set yet and the source has a timestamp,
-// sets the clock and returns false so the caller can fetch again.
-bool fetchLive(const Resolved& q, LiveData& live);
+// Fetch (blocking, ~1-3 s). On success replaces live.trains. If the clock is
+// not set yet and the source has a timestamp, sets the clock and returns
+// false so the caller can fetch again with the right cutoff.
+bool fetchLive(const Settings& s, LiveData& live);
