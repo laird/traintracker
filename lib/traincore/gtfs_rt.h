@@ -3,8 +3,9 @@
 //
 // The Metro-North feed is ~120 KB, too big to buffer comfortably on an ESP32,
 // so this walks the protobuf wire format one byte at a time and keeps only
-// trips that stop at `origin` and then later at `dest`. No protobuf library
-// or generated code is needed.
+// trips leaving the query's station on its line, in its direction. A trip is
+// inbound if its next stop is closer to Grand Central. No protobuf library or
+// generated code is needed.
 #include <stddef.h>
 #include <stdint.h>
 
@@ -32,11 +33,11 @@ struct GtfsRtResult {
   const char* error = nullptr;
   uint64_t feedTimestamp = 0;  // header.timestamp (unix seconds)
   int tripsSeen = 0;           // trip_update entities in the feed
-  int matched = 0;             // trips going origin -> dest
+  int matched = 0;             // trips matching the query (any time)
 };
 
 // Decode the feed from `src`. `length` is the body length if known, or 0 to
 // read until end of stream. Matching departures at or after `notBefore` are
 // merged into `out` (sorted, at most `cap`); *n is updated.
-GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const char* origin, const char* dest,
-                         int64_t notBefore, Departure* out, int* n, int cap);
+GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const Query& q, int64_t notBefore,
+                         Departure* out, int* n, int cap);

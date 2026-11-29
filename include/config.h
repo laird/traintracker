@@ -1,26 +1,6 @@
 #pragma once
-// User-tunable settings. Defaults can also be overridden with -D build flags.
-
-// The sweet spot, in minutes: the screen is pure green when the next train
-// leaves in this many minutes (e.g. your walk/drive to the platform).
-#ifndef IDEAL_MINUTES
-#define IDEAL_MINUTES 10
-#endif
-
-// Trains leaving sooner than this are treated as missed and skipped, so the
-// big number always shows a train you can still catch. Set 0 to show all.
-#ifndef MIN_MINUTES
-#define MIN_MINUTES 3
-#endif
-
-// GTFS stop ids: 25 = Irvington, 1 = Grand Central. Change both and re-run
-// tools/gen_schedule.py --origin/--dest for another station pair.
-#ifndef ORIGIN_STOP_ID
-#define ORIGIN_STOP_ID "25"
-#endif
-#ifndef DEST_STOP_ID
-#define DEST_STOP_ID "1"
-#endif
+// Build-time settings. Station, line, direction, Wi-Fi and the ideal/minimum
+// minutes are chosen on the device's setup page instead (stored in flash).
 
 // Metro-North GTFS-realtime feed (public, no API key needed).
 #ifndef FEED_URL
@@ -40,7 +20,34 @@
 #define TZ_INFO "EST5EDT,M3.2.0,M11.1.0"
 #endif
 
+// Setup Wi-Fi network: "<prefix>-XXXX" (XXXX from the chip's MAC). Its
+// password is shown only as the QR code and on the setup screen.
+#ifndef SETUP_AP_PREFIX
+#define SETUP_AP_PREFIX "TrainTracker"
+#endif
+
+// Name on the home network: http://traintracker.local/ opens the settings page.
+#ifndef MDNS_NAME
+#define MDNS_NAME "traintracker"
+#endif
+
+// Give up joining the saved Wi-Fi after this long and open the setup network.
+#ifndef WIFI_CONNECT_TIMEOUT_S
+#define WIFI_CONNECT_TIMEOUT_S 30
+#endif
+
+// Hold the setup button (BOOT) this long to reopen setup.
+#ifndef SETUP_HOLD_MS
+#define SETUP_HOLD_MS 2000
+#endif
+
 // Brightness of the onboard RGB LED (0-255), where the board has one.
 #ifndef LED_BRIGHTNESS
 #define LED_BRIGHTNESS 60
+#endif
+
+// GC9D01 memory-access-control byte (round display). 0x00 matches Waveshare's
+// demo; use 0x08 if red and blue come out swapped on your panel.
+#ifndef GC9D01_MADCTL
+#define GC9D01_MADCTL 0x00
 #endif

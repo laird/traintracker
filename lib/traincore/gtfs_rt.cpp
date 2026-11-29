@@ -1,6 +1,9 @@
 #include "gtfs_rt.h"
 
+#include <stdlib.h>
 #include <string.h>
+
+#include "network.h"
 
 // Field numbers from gtfs-realtime.proto.
 namespace {
@@ -9,7 +12,7 @@ enum : uint32_t {
   kHeaderTimestamp = 3,
   kEntityTripUpdate = 3,
   kTuTrip = 1, kTuStopTimeUpdate = 2,
-  kTripId = 1, kTripScheduleRel = 4,
+  kTripId = 1, kTripScheduleRel = 4, kTripRouteId = 5,
   kStuArrival = 2, kStuDeparture = 3, kStuStopId = 4, kStuScheduleRel = 5,
   kSteTime = 2,
 };
@@ -116,11 +119,18 @@ class Reader {
   ByteSource& s_;
 };
 
+const int kMaxStops = 48;  // longest MNR trip has 31 stops
+
 struct TripState {
   char tripId[16];
+  uint8_t route;
   bool canceled;
-  bool haveOrigin, haveDest;
-  int64_t originDep, destArr;
+  int numStops;
+  struct {
+    int16_t station;  // index into the station table, -1 if unknown
+    int64_t time;     // departure (or arrival) time
+    int64_t arrival;  // arrival (or departure) time
+  } stops[kMaxStops];
 };
 
 // StopTimeEvent -> time (0 if absent).
@@ -138,7 +148,7 @@ bool parseEvent(Reader& r, uint32_t end, int64_t* time) {
   return !r.error;
 }
 
-bool parseStopTimeUpdate(Reader& r, uint32_t end, const char* origin, const char* dest, TripState* t) {
+bool parseStopTimeUpdate(Reader& r, uint32_t end, TripState* t) {
   char stopId[16] = {0};
   int64_t arr = 0, dep = 0;
   uint64_t rel = 0;
@@ -152,14 +162,14 @@ bool parseStopTimeUpdate(Reader& r, uint32_t end, const char* origin, const char
     else ok = r.skip(w, end);
     if (!ok) return false;
   }
-  if (r.error || rel == kStopSkipped) return !r.error;
-  if (strcmp(stopId, origin) == 0 && (dep || arr)) {
-    t->haveOrigin = true;
-    t->originDep = dep ? dep : arr;
-  } else if (strcmp(stopId, dest) == 0 && (arr || dep)) {
-    t->haveDest = true;
-    t->destArr = arr ? arr : dep;
-  }
+  if (r.error) return false;
+  if (rel == kStopSkipped || !(dep || arr) || t->numStops == kMaxStops) return true;
+  char* endp;
+  long id = strtol(stopId, &endp, 10);
+  auto& s = t->stops[t->numStops++];
+  s.station = (int16_t)((*stopId && !*endp && id > 0 && id < 65536) ? stationIndex((uint16_t)id) : -1);
+  s.time = dep ? dep : arr;
+  s.arrival = arr ? arr : dep;
   return true;
 }
 
@@ -173,6 +183,10 @@ bool parseTrip(Reader& r, uint32_t end, TripState* t) {
       uint64_t v;
       ok = r.varint(&v);
       if (v == kTripCanceled) t->canceled = true;
+    } else if (f == kTripRouteId && w == kWireLen) {
+      char route[8];
+      ok = r.string(end, route, sizeof route);
+      t->route = (uint8_t)atoi(route);
     } else {
       ok = r.skip(w, end);
     }
@@ -181,17 +195,44 @@ bool parseTrip(Reader& r, uint32_t end, TripState* t) {
   return !r.error;
 }
 
-bool parseTripUpdate(Reader& r, uint32_t end, const char* origin, const char* dest, TripState* t) {
+bool parseTripUpdate(Reader& r, uint32_t end, TripState* t) {
   uint32_t f, w, sub;
   while (r.key(end, &f, &w)) {
     bool ok;
     if (f == kTuTrip && w == kWireLen) ok = r.length(end, &sub) && parseTrip(r, sub, t);
     else if (f == kTuStopTimeUpdate && w == kWireLen)
-      ok = r.length(end, &sub) && parseStopTimeUpdate(r, sub, origin, dest, t);
+      ok = r.length(end, &sub) && parseStopTimeUpdate(r, sub, t);
     else ok = r.skip(w, end);
     if (!ok) return false;
   }
   return !r.error;
+}
+
+// Does the trip leave the query's station, on its line, in its direction?
+bool matchTrip(const TripState& t, const Query& q, int origin, Departure* d) {
+  if (t.canceled || (q.route && t.route != q.route)) return false;
+  int o = -1;
+  for (int i = 0; i < t.numStops; i++)
+    if (t.stops[i].station == origin) { o = i; break; }
+  if (o < 0) return false;
+  // Next stop = earliest later time (stop order in the feed is not trusted); last stop = latest.
+  int next = -1, last = o;
+  for (int i = 0; i < t.numStops; i++) {
+    if (t.stops[i].station < 0 || i == o) continue;
+    int64_t ti = t.stops[i].time;
+    if (ti > t.stops[o].time && (next < 0 || ti < t.stops[next].time)) next = i;
+    if (ti > t.stops[last].time) last = i;
+  }
+  if (next < 0) return false;  // the train ends here
+  bool inbound = stationAt(t.stops[next].station).distHm < stationAt(origin).distHm;
+  if (inbound != q.inbound) return false;
+  d->dep = t.stops[o].time;
+  d->arr = t.stops[last].arrival;
+  d->term = (uint8_t)t.stops[last].station;
+  d->route = t.route;
+  d->live = true;
+  memcpy(d->trip, t.tripId, sizeof d->trip);
+  return true;
 }
 
 bool alreadyListed(const Departure* list, int n, const char* trip) {
@@ -217,9 +258,11 @@ bool insertSorted(Departure* list, int* n, int cap, const Departure& d) {
   return true;
 }
 
-GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const char* origin, const char* dest,
-                         int64_t notBefore, Departure* out, int* n, int cap) {
+GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const Query& q, int64_t notBefore,
+                         Departure* out, int* n, int cap) {
   GtfsRtResult res;
+  const int origin = stationIndex(q.originStop);
+  static TripState t;  // ~1.2 KB: keep it off the (small) task stack
   Reader r(src);
   const uint32_t end = length ? length : kUnbounded;
   uint32_t f, w, sub;
@@ -241,20 +284,13 @@ GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const char* origin, c
       while (r.key(sub, &ef, &ew)) {
         if (ef == kEntityTripUpdate && ew == kWireLen) {
           if (!r.length(sub, &tuEnd)) break;
-          TripState t;
           memset(&t, 0, sizeof t);
-          if (!parseTripUpdate(r, tuEnd, origin, dest, &t)) break;
+          if (!parseTripUpdate(r, tuEnd, &t)) break;
           res.tripsSeen++;
-          if (t.haveOrigin && t.haveDest && !t.canceled && t.destArr > t.originDep) {
+          Departure d;
+          if (origin >= 0 && matchTrip(t, q, origin, &d)) {
             res.matched++;
-            if (t.originDep >= notBefore && !alreadyListed(out, *n, t.tripId)) {
-              Departure d;
-              d.dep = t.originDep;
-              d.arr = t.destArr;
-              d.live = true;
-              memcpy(d.trip, t.tripId, sizeof d.trip);
-              insertSorted(out, n, cap, d);
-            }
+            if (d.dep >= notBefore && !alreadyListed(out, *n, d.trip)) insertSorted(out, n, cap, d);
           }
         } else if (!r.skip(ew, sub)) {
           break;

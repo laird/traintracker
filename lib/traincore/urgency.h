@@ -18,6 +18,8 @@ Rgb textColorFor(Rgb bg);
 
 // A few words telling you what to do right now.
 const char* urgencyMessage(float minutes, float ideal = 10.0f);
+// The same advice in at most 9 characters, for small/round screens.
+const char* urgencyShortMessage(float minutes, float ideal = 10.0f);
 
 // RGB888 -> RGB565 for TFT displays.
 inline uint16_t toRgb565(Rgb c) {

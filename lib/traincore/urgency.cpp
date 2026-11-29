@@ -51,3 +51,12 @@ const char* urgencyMessage(float minutes, float ideal) {
   if (minutes <= ideal + 5.0f) return "Get ready";
   return "Relax";
 }
+
+const char* urgencyShortMessage(float minutes, float ideal) {
+  if (ideal <= 0) ideal = 10;
+  if (minutes < ideal * 0.5f) return "Run!";
+  if (minutes < ideal - 1.5f) return "Hurry!";
+  if (minutes <= ideal + 1.5f) return "Leave now";
+  if (minutes <= ideal + 5.0f) return "Get ready";
+  return "Relax";
+}
