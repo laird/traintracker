@@ -57,8 +57,8 @@ const char kPage[] PROGMEM = R"HTML(<!doctype html>
 <title>Train Tracker setup</title>
 <link rel="icon" href="/logo.svg" type="image/svg+xml">
 <style>
-:root{--bg:#f4f5f7;--card:#fff;--ink:#1d2330;--muted:#5d6675;--line:#d6dae1;--accent:#0a7d3b}
-@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1e232b;--ink:#e8ebf0;--muted:#9aa3b2;--line:#353c47;--accent:#3ccf78}}
+:root{--bg:#f4f5f7;--card:#fff;--ink:#1d2330;--muted:#5d6675;--line:#d6dae1;--accent:#0a7d3b;--ok:#0a7d3b;--bad:#c0262d}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1e232b;--ink:#e8ebf0;--muted:#9aa3b2;--line:#353c47;--accent:#3ccf78;--ok:#3ccf78;--bad:#ff6b6b}}
 *{box-sizing:border-box}body{margin:0;font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
 main{max-width:480px;margin:0 auto;padding:16px}
 header{display:flex;align-items:center;gap:14px;margin:6px 0 18px}header img{width:64px;height:64px}
@@ -140,7 +140,14 @@ function creds(p){const box=$('creds');box.innerHTML='';if(!p)return;
   i.name=f.key;i.autocomplete='off';i.maxLength=63;if(f.secret){i.type='password';if(f.has)i.placeholder='(unchanged)'}else i.value=f.value||'';
   box.appendChild(l);box.appendChild(i)});
  if(p.creds.some(f=>f.required&&!f.has&&!f.value)){const h=document.createElement('div');h.className='hint';
-  h.textContent='Add the '+p.name+' login for live data; without it the timetable is used.';box.appendChild(h)}}
+  h.textContent='Add the '+p.name+' login for live data; without it the timetable is used.';box.appendChild(h)}
+ if(p.check){const b=document.createElement('button');b.type='button';b.className='link';b.textContent='Check login';
+  const out=document.createElement('div');out.className='hint';out.setAttribute('role','status');
+  b.onclick=()=>{const fd=new URLSearchParams();fd.append('agency',p.key);box.querySelectorAll('input').forEach(i=>fd.append(i.name,i.value));
+   b.disabled=true;out.style.color='';out.textContent='Asking '+p.name+'... (this takes a few seconds)';
+   fetch('/api/check',{method:'POST',body:fd}).then(r=>r.json()).then(d=>{out.textContent=(d.ok?'\u2714 ':'\u2716 ')+d.message;
+    out.style.color=d.ok?'var(--ok)':'var(--bad)'}).catch(()=>{out.textContent='The tracker didn\'t answer. Try again.'}).finally(()=>{b.disabled=false})};
+  box.appendChild(b);box.appendChild(out)}}
 function find(){const q=$('q').value.trim();if(!q)return;$('found').textContent='Searching...';pick=null;
  ['choices','choiceslabel'].forEach(id=>$(id).style.display='none');
  fetch('/api/find?city='+$('city').value+'&q='+encodeURIComponent(q)).then(r=>r.json()).then(d=>{R=d.results||[];
@@ -271,7 +278,8 @@ void handleConfig() {
     out += "{\"key\":\"" + String(p.key()) + "\",\"validUntil\":" +
            String(p.needsTimetable() ? timetableValidUntil(p.timetable()) : 0) + ",\"name\":\"" + jsonEscape(p.name()) +
            "\",\"city\":\"" + p.cityKey() +
-           "\",\"timetable\":" + (p.timetable() ? "true" : "false") + ",\"search\":\"" +
+           "\",\"timetable\":" + (p.timetable() ? "true" : "false") + ",\"check\":" +
+           (p.canCheckLogin() ? "true" : "false") + ",\"search\":\"" +
            jsonEscape(p.searchHint() ? p.searchHint() : "") + "\",\"creds\":[";
     // Login/key fields for this provider only; secrets are never sent back.
     const CredField* f;
@@ -370,6 +378,34 @@ void handleScan() {
   server.send(200, "application/json", networksJson());
 }
 
+// "Check login" (POST agency + the provider's login fields, as typed; a blank
+// secret means the saved one): asks the provider to log in now, on the
+// tracker's own internet connection, and reports what happened.
+void handleCheckLogin() {
+  Provider* p = providerByKey(server.arg("agency").c_str());
+  String out;
+  if (!p || !p->canCheckLogin()) {
+    server.send(400, "application/json", "{\"ok\":false,\"message\":\"Nothing to check for this system.\"}");
+    return;
+  }
+  bool ok = false;
+  static char msg[240];
+  if (WiFi.status() != WL_CONNECTED) {
+    snprintf(msg, sizeof msg,
+             "The tracker isn't on the internet yet. Save your Wi-Fi first, then check from %s.local.", gHostName);
+  } else {
+    Settings s = *gSettings;
+    for (int i = 0; i < server.args(); i++) {
+      String k = server.argName(i);
+      if (credFieldIndex(k.c_str()) >= 0) applyFormField(s, k.c_str(), server.arg(i).c_str());
+    }
+    ok = p->checkLogin(credsFor(s, *p), deviceFetcher(), msg, sizeof msg);
+  }
+  Serial.printf("check login %s: %s\n", p->key(), ok ? "ok" : msg);
+  server.send(200, "application/json",
+              String("{\"ok\":") + (ok ? "true" : "false") + ",\"message\":\"" + jsonEscape(msg) + "\"}");
+}
+
 void handleSave() {
   Settings s = *gSettings;
   // ssid before password (see applyFormField), then everything else.
@@ -443,6 +479,7 @@ void portalBegin(Settings& settings, bool setupMode, const char* apSsid, const c
   server.on("/api/options", HTTP_GET, handleOptions);
   server.on("/api/scan", HTTP_GET, handleScan);
   server.on("/save", HTTP_POST, handleSave);
+  server.on("/api/check", HTTP_POST, handleCheckLogin);
   server.on("/api/update", HTTP_POST, [] {
     otaRequestInstall();
     server.send(200, "application/json", "{\"ok\":true}");

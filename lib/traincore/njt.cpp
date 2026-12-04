@@ -24,6 +24,19 @@ bool parseNjtToken(const char* json, char* token, size_t cap, const char** error
     *error = "bad reply";
     return false;
   }
+  if (doc.isNull()) {  // "Null": user name or password missing
+    *error = "login missing";
+    return false;
+  }
+  const char* msg = doc["errorMessage"] | "";
+  if (strstr(msg, "usage limit")) {
+    *error = "daily limit";
+    return false;
+  }
+  if (strstr(msg, "Missing user")) {
+    *error = "unknown user ID";
+    return false;
+  }
   const char* auth = doc["Authenticated"] | "";
   const char* tok = doc["UserToken"] | "";
   if (strcasecmp(auth, "true") != 0 || !*tok) {

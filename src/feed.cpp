@@ -56,9 +56,10 @@ int DeviceFetcher::fetch(const HttpRequest& req, const Body& onBody) {
   } else {
     code = http.GET();
   }
-  if (code == HTTP_CODE_OK) {
+  if (code == HTTP_CODE_OK || (req.errorBody && code > 0)) {
     StreamSource src(*http.getStreamPtr(), 10000);
     onBody(src, http.getSize());
+    if (code != HTTP_CODE_OK) Serial.printf("http: %d for %.80s\n", code, req.url);
   } else {
     Serial.printf("http: %d for %.80s\n", code, req.url);
   }

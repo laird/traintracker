@@ -282,6 +282,73 @@ void test_njt_daily_login_limit() {
   setProviderStore(nullptr);
 }
 
+// The setup page's "Check login": one real login at most (the token is kept
+// for live data), then proven with a small unlimited request (getAlerts).
+void test_njt_check_login() {
+  Provider& njt = *providerByKey("njt");
+  setProviderStore(&gStore);
+  gNow += 3 * 86400;
+  njt.forget();
+  gStore.kv.clear();
+  char msg[200];
+  TEST_ASSERT_TRUE(njt.canCheckLogin());
+  MockFetcher none;
+  TEST_ASSERT_FALSE(njt.checkLogin(CredValues(), none, msg, sizeof msg));
+  TEST_ASSERT_NOT_NULL(strstr(msg, "user ID and password"));
+  TEST_ASSERT_EQUAL(0, (int)none.urls.size());
+
+  // Works: logs in, proves the token, and live data then uses that token.
+  MockFetcher f;
+  f.on("getToken", text(kTokenOk));
+  f.on("getAlerts", text("\x0a\x02\x0a\x00"));
+  f.on("getTripUpdates", feed({entity("NY1", {stu("125", 1000), stu("105", 4000)}, 0, "10", 0)}).b);
+  TEST_ASSERT_TRUE_MESSAGE(njt.checkLogin(login(), f, msg, sizeof msg), msg);
+  TEST_ASSERT_NOT_NULL(strstr(msg, "accepted"));
+  TEST_ASSERT_NOT_NULL(strstr(f.bodies[1].c_str(), "tok-123"));  // getAlerts with the new token
+  Departure out[4];
+  int n = 0;
+  TEST_ASSERT_TRUE(njt.live(query("njt", "125", "10"), login(), f, 0, out, &n, 4).ok);
+  TEST_ASSERT_EQUAL(1, f.count("getToken"));
+
+  // Checking again: no new login, only the token test.
+  TEST_ASSERT_TRUE(njt.checkLogin(login(), f, msg, sizeof msg));
+  TEST_ASSERT_NOT_NULL(strstr(msg, "token from NJ Transit works"));
+  TEST_ASSERT_EQUAL(1, f.count("getToken"));
+  TEST_ASSERT_EQUAL(2, f.count("getAlerts"));
+
+  // The token has expired: said so, and dropped.
+  MockFetcher expired;
+  expired.on("getAlerts", text(kInvalidToken), 500);
+  TEST_ASSERT_FALSE(njt.checkLogin(login(), expired, msg, sizeof msg));
+  TEST_ASSERT_NOT_NULL(strstr(msg, "expired"));
+  TEST_ASSERT_EQUAL_STRING("", gStore.kv["njtToken"].c_str());
+
+  // A different login (being typed on the setup page): each NJ Transit refusal in plain words.
+  struct {
+    const char* user;
+    const char* reply;
+    int status;
+    const char* says;
+  } cases[] = {
+      {"wrongpw", R"({"Authenticated":"False","UserToken":""})", 200, "refused the user ID or password"},
+      {"me@example.com", R"({"errorMessage":"Missing user account."})", 500, "not your email"},
+      {"overused", R"({"errorMessage":"Daily usage limit:10. Your current daily usage: 11"})", 200, "10 logins"},
+      {"overused500", R"({"errorMessage":"Daily usage limit:10. Your current daily usage: 11"})", 500, "10 logins"},
+  };
+  for (auto& k : cases) {
+    gNow += 86400;  // a new day each, so the tracker's own limits stay out of it
+    CredValues c;
+    c.v[0] = k.user;
+    c.v[1] = "pw";
+    MockFetcher r;
+    r.on("getToken", text(k.reply), k.status);
+    TEST_ASSERT_FALSE_MESSAGE(njt.checkLogin(c, r, msg, sizeof msg), k.user);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(msg, k.says), msg);
+    TEST_ASSERT_EQUAL(0, r.count("getAlerts"));
+  }
+  setProviderStore(nullptr);
+}
+
 void test_njt_search_and_directions() {
   checkSearchOffline("njt", "princeton", "Princeton Jct.");
   MockFetcher f;
@@ -313,6 +380,7 @@ int main() {
   RUN_TEST(test_njt_credentials);
   RUN_TEST(test_njt_token_lifecycle);
   RUN_TEST(test_njt_daily_login_limit);
+  RUN_TEST(test_njt_check_login);
   RUN_TEST(test_njt_search_and_directions);
   RUN_TEST(test_njt_schedule);
   return UNITY_END();

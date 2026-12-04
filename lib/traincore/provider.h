@@ -37,6 +37,7 @@ struct HttpRequest {
   size_t bodyLen = 0;
   const char* headerName = nullptr;  // one optional extra header
   const char* headerValue = nullptr;
+  bool errorBody = false;  // also hand over the body of a non-200 reply (it explains the error)
 };
 
 // Runs HTTP requests: real HTTPS on the device, recorded responses in tests.
@@ -121,6 +122,15 @@ class Provider {
                           int* n, int cap) = 0;
   // Drop what's held in memory (a login token), as a restart would. Tests use it.
   virtual void forget() {}
+  // The setup page's "Check login" button: does the login work? Systems with
+  // a login override both. Returns true if it does; *msg says what happened,
+  // in words for the person setting up (e.g. why NJ Transit refused).
+  virtual bool canCheckLogin() const { return false; }
+  virtual bool checkLogin(const CredValues& creds, Fetcher& f, char* msg, size_t cap) {
+    (void)creds, (void)f;
+    if (cap) msg[0] = 0;
+    return false;
+  }
 };
 
 // Small values a provider keeps across restarts, such as an API token and a

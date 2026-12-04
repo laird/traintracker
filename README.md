@@ -172,7 +172,20 @@ GMT/BST in London.
 free at [developer.njtransit.com](https://developer.njtransit.com/) and
 subscribe to RailData. Then enter your **user ID** (not your email address)
 and password on the setup page; the fields appear only when an NJ Transit
-station is picked. Without them NJ Transit runs on its timetable. The MBTA and TfL work without keys; free keys can be added on
+station is picked. Without them NJ Transit runs on its timetable.
+
+**Check login**, under the fields, tries the login right away from the
+tracker and says in words what NJ Transit answered. That covers:
+* the login works;
+* a wrong password;
+* an email address given instead of the user ID;
+* the day's logins used up.
+
+A successful check gets a token, which the tracker then keeps for live
+data, and proves it with one small request that NJ Transit doesn't limit.
+So a check never wastes one of the day's logins. From a computer:
+`LIVECHECK_njtUser=... LIVECHECK_njtPass=... ./livecheck check njt` runs
+the same code. The MBTA and TfL work without keys; free keys can be added on
 the setup page for higher rate limits.
 
 **How many cities can it support?** There is no fixed limit in the
@@ -403,9 +416,10 @@ fonts/                the free look-alike typefaces, with their licences
   * **NJ Transit:** its RailData API, which also returns GTFS-realtime. The
     tracker logs in with your account to get a token and uses that token
     for each request.
-    * **Login limit:** NJ Transit allows 10 token requests a day per
-      account. The tracker uses at most 6 in any 24 hours, leaving the rest
-      for you.
+    * **Login limit:** tokens last 24 hours. NJ Transit allows 10 token
+      requests a day per account, counted with `isValidToken` and reset at
+      midnight. The tracker uses at most 6 in any 24 hours, leaving the
+      rest for you. The data requests themselves aren't limited.
     * **Restarts:** the token is kept in flash, so restarts and updates
       don't use logins.
     * **Rejected token:** it logs in again only when NJ Transit rejects the

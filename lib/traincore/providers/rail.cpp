@@ -197,6 +197,46 @@ class NjTransit : public TimetableRail {
     fails_ = 0;
   }
 
+  bool canCheckLogin() const override { return true; }
+
+  // "Check login" on the setup page. Uses the token the tracker already holds
+  // for this login, or gets one (counts toward the daily logins, but the
+  // token is kept and used for live data, so nothing is wasted). Either way
+  // it then proves the token with one small data request (getAlerts, which
+  // NJ Transit doesn't rate limit).
+  bool checkLogin(const CredValues& c, Fetcher& f, char* msg, size_t cap) override {
+    if (!hasLive(c)) {
+      snprintf(msg, cap, "Enter your NJ Transit user ID and password.");
+      return false;
+    }
+    if (!token_[0]) restore();
+    checkAccount(c);
+    bool fresh = false;
+    if (!token_[0]) {
+      const char* err = nullptr;
+      if (!login(c, f, &err)) {
+        snprintf(msg, cap, "%s", loginMessage(err));
+        return false;
+      }
+      fresh = true;
+    }
+    int status = tryToken(f);
+    if (status == 200) {
+      snprintf(msg, cap, "%s Live NJ Transit data is on. (Tokens last 24 hours; the tracker renews them by itself.)",
+               fresh ? "NJ Transit accepted the login and issued a token, and the token works."
+                     : "Logged in: the tracker's token from NJ Transit works.");
+      return true;
+    }
+    if (status == 500 || status == 401 || status == 403) {
+      setToken("");  // expired: the next check or live fetch logs in again
+      snprintf(msg, cap, "The saved token has expired. Check again to log in afresh.");
+    } else {
+      snprintf(msg, cap, "Couldn't reach NJ Transit (%s). Try again in a minute.",
+               status < 0 ? "no connection" : "server error");
+    }
+    return false;
+  }
+
   // NJ Transit allows 10 token requests a day per account (shared with its
   // isValidToken call). The tracker uses at most this many in any 24 hours,
   // leaving the rest for the account holder.
@@ -233,6 +273,7 @@ class NjTransit : public TimetableRail {
     req.contentType = "multipart/form-data; boundary=" NJT_BOUNDARY;
     req.body = body;
     req.bodyLen = njtMultipart(body, sizeof body, names, values, 2);
+    req.errorBody = true;  // NJ Transit explains a refusal in the body, whatever the status
     if (!req.bodyLen) {
       *error = "login too long";
       return false;
@@ -248,10 +289,12 @@ class NjTransit : public TimetableRail {
       ok = parseNjtToken(reply, token, sizeof token, error);
       return ok;
     });
-    // HTTP 500 "Missing user account": usually the email given instead of the user ID.
-    if (status == 500 && !*error) *error = "unknown user ID";
+    if (status < 0 && !*error) *error = "offline";
     else if (status != 200 && !*error) *error = "login HTTP error";
     fails_ = ok ? 0 : fails_ + 1;
+    // NJ Transit's own daily count is used up (10 a day, reset at midnight):
+    // wait the longest (6 hours) rather than keep asking.
+    if (*error && !strcmp(*error, "daily limit")) fails_ = 6;
     saveHistory();
     if (ok) setToken(token);
     return ok;
@@ -279,6 +322,39 @@ class NjTransit : public TimetableRail {
     fails_ = 0;
     if (s) s->put("njtAccount", now);
     saveHistory();
+  }
+
+  // A data request with the token: 200 if it works.
+  int tryToken(Fetcher& f) {
+    static char body[300];
+    const char* names[] = {"token"};
+    const char* values[] = {token_};
+    HttpRequest req;
+    snprintf(req.url, sizeof req.url, NJT_HOST NJT_ALERTS_PATH);
+    req.method = "POST";
+    req.contentType = "multipart/form-data; boundary=" NJT_BOUNDARY;
+    req.body = body;
+    req.bodyLen = njtMultipart(body, sizeof body, names, values, 1);
+    return f.fetch(req, [](ByteSource& src, int) {
+      while (src.read() >= 0) {
+      }
+      return true;
+    });
+  }
+
+  static const char* loginMessage(const char* err) {
+    if (!err) return "NJ Transit didn't accept the login.";
+    if (!strcmp(err, "login refused")) return "NJ Transit refused the user ID or password.";
+    if (!strcmp(err, "unknown user ID"))
+      return "NJ Transit doesn't know that user ID. Use your developer user ID (like LAIRD), not your email address.";
+    if (!strcmp(err, "daily limit"))
+      return "NJ Transit's 10 logins for today are used up (they reset at midnight). The tracker will log in tomorrow.";
+    if (!strcmp(err, "login limit"))
+      return "The tracker has used its 6 logins for the last 24 hours, leaving NJ Transit's other 4 for you. Try later.";
+    if (!strcmp(err, "login wait")) return "A login just failed. The tracker waits a little before trying again.";
+    if (!strcmp(err, "offline")) return "Couldn't reach NJ Transit: is the tracker online?";
+    if (!strcmp(err, "login missing")) return "Enter your NJ Transit user ID and password.";
+    return "NJ Transit didn't accept the login (an unexpected reply).";
   }
 
   void setToken(const char* t) {
