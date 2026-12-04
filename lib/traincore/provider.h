@@ -131,6 +131,15 @@ class Provider {
   // steps (one per line), shown on the setup page beside the login fields.
   virtual const char* signupUrl() const { return nullptr; }
   virtual const char* signupSteps() const { return nullptr; }
+  // The saved login's state, without going online (no login is spent):
+  // > 0 working, < 0 a problem the person must fix, 0 nothing to say.
+  virtual int loginStatus(const CredValues& creds, char* msg, size_t cap) {
+    (void)creds;
+    if (cap) msg[0] = 0;
+    return 0;
+  }
+  // Help beside the login: one item per line, "text|https://link" or plain "text".
+  virtual const char* loginHelp() const { return nullptr; }
   virtual bool checkLogin(const CredValues& creds, Fetcher& f, char* msg, size_t cap) {
     (void)creds, (void)f;
     if (cap) msg[0] = 0;

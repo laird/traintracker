@@ -186,21 +186,29 @@ picked:
 5. Wait for the approval email. Ours took **4½ days** (submitted Sunday
    morning, approved Thursday evening).
 
-You can enter the user ID and password on the setup page straight away. A
-login NJ Transit refuses (an account not approved yet, or a typo) is
-retried **once a day**, so live times start the day the account is
-approved, without using up NJ Transit's login allowance in the meantime.
-
-**Check login**, under the fields, tries the login right away from the
-tracker and says in words what NJ Transit answered:
+Once the email arrives, enter the user ID and password on the setup page
+and press **Check login**. It tries the login right away from the tracker
+and says in words what NJ Transit answered:
 * the login works;
 * a wrong password, or an account not approved yet;
 * an email address given instead of the user ID;
 * the day's logins used up.
 
+**A refused login is never retried by itself.** NJ Transit allows only 10
+logins a day per account, and a wrong password stays wrong. The setup page
+keeps showing the refusal until you enter a new login or press Check login.
+Its help links go to NJ Transit's developer site, where you can:
+* sign in to test the password and see whether the account is approved
+  (its dashboard shows each API as Pending, Approved or Active);
+* reset a forgotten password.
+
+Other failures (no internet, NJ Transit's server down) are retried by
+themselves at growing intervals. After NJ Transit's own "daily limit" reply
+the tracker tries once after midnight, when the count resets.
+
 A check that gets a new token keeps it for live data and proves it with
-one small request that NJ Transit doesn't limit, so it never wastes a
-login. From a computer,
+one small request that NJ Transit doesn't limit, so a successful check
+never wastes a login. From a computer,
 `LIVECHECK_njtUser=... LIVECHECK_njtPass=... ./livecheck check njt` runs
 the same code.
 

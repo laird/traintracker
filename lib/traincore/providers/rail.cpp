@@ -197,9 +197,33 @@ class NjTransit : public TimetableRail {
            "Enter your name, email, phone and address, then the code NJ Transit emails you.\n"
            "Choose a user ID and password. The user ID (like LAIRD) is what goes here, not your email.\n"
            "Select GTFS-RAIL (the live train times the tracker uses), accept the terms and submit.\n"
-           "Wait for the approval email: it took us 4 days. You can enter the user ID and password here "
-           "now: until NJ Transit approves the account the tracker tries once a day, and live times start "
-           "the day it does.";
+           "Wait for NJ Transit's approval email (ours took 4\u00bd days). Then enter the user ID and "
+           "password here and press Check login. Until then the tracker shows the timetable.";
+  }
+
+  int loginStatus(const CredValues& c, char* msg, size_t cap) override {
+    if (!hasLive(c)) {
+      if (cap) msg[0] = 0;
+      return 0;
+    }
+    if (gtfs_.storedToken(c)) {
+      snprintf(msg, cap, "Logged in: the tracker holds a token from NJ Transit, so live times are on.");
+      return 1;
+    }
+    const char* err = gtfs_.lastError();
+    if (err && (gtfs_.nextLogin() == -1 || !strcmp(err, "daily limit"))) {
+      snprintf(msg, cap, "%s", njtLoginMessage(err));
+      return -1;
+    }
+    snprintf(msg, cap, "Not logged in yet: the tracker logs in when it next fetches live times.");
+    return 0;
+  }
+
+  const char* loginHelp() const override {
+    return "NJ Transit allows 10 logins a day per account; each Check login that has to log in uses one.\n"
+           "Sign in at NJ Transit to test your password and see whether your account is approved yet"
+           "|https://developer.njtransit.com/registration/login\n"
+           "Forgot the password? Reset it at NJ Transit|https://developer.njtransit.com/registration/reset";
   }
 
   // "Check login" on the setup page: logs in now if there's no token (even

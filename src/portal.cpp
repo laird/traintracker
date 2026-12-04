@@ -71,6 +71,7 @@ input,select{width:100%;font:inherit;padding:10px;border:1px solid var(--line);b
 button{width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:10px;background:var(--accent);color:#fff}
 button.link{background:none;color:var(--accent);width:auto;padding:4px 0;font-weight:500}
 a.btn{display:inline-block;margin:6px 0 10px;padding:9px 14px;border-radius:10px;background:var(--accent);color:#fff;text-decoration:none;font-weight:600}
+ul.help{padding-left:18px;margin:6px 0}ul.help li{margin:4px 0}ul.help a{color:var(--accent)}
 details.hint summary{cursor:pointer;color:var(--accent);font-weight:500}details.hint ol{padding-left:20px;margin:8px 0}details.hint li{margin:4px 0}
 .hint{font-size:13px;color:var(--muted);margin-top:6px}
 .timeline{display:flex;margin-top:14px;border-radius:8px;overflow:hidden;color:#fff;text-align:center;font-size:12px;line-height:1.25}
@@ -155,7 +156,12 @@ function creds(p){const box=$('creds');box.innerHTML='';if(!p)return;
    b.disabled=true;out.style.color='';out.textContent='Asking '+p.name+'... (this takes a few seconds)';
    fetch('/api/check',{method:'POST',body:fd}).then(r=>r.json()).then(d=>{out.textContent=(d.ok?'\u2714 ':'\u2716 ')+d.message;
     out.style.color=d.ok?'var(--ok)':'var(--bad)'}).catch(()=>{out.textContent='The tracker didn\'t answer. Try again.'}).finally(()=>{b.disabled=false})};
-  box.appendChild(b);box.appendChild(out)}}
+  if(p.state&&p.state.message){out.textContent=(p.state.level>0?'\u2714 ':p.state.level<0?'\u2716 ':'')+p.state.message;
+   out.style.color=p.state.level>0?'var(--ok)':p.state.level<0?'var(--bad)':''}
+  box.appendChild(b);box.appendChild(out)}
+ if(p.help){const ul=document.createElement('ul');ul.className='hint help';p.help.split('\n').forEach(t=>{const li=document.createElement('li'),[x,u]=t.split('|');
+   if(u){const a=document.createElement('a');a.href=u;a.target='_blank';a.rel='noopener';a.textContent=x+' \u2197';li.appendChild(a)}else li.textContent=x;ul.appendChild(li)});
+  box.appendChild(ul)}}
 function find(){const q=$('q').value.trim();if(!q)return;$('found').textContent='Searching...';pick=null;
  ['choices','choiceslabel'].forEach(id=>$(id).style.display='none');
  fetch('/api/find?city='+$('city').value+'&q='+encodeURIComponent(q)).then(r=>r.json()).then(d=>{R=d.results||[];
@@ -262,6 +268,8 @@ String summary(const Settings& s) {
   return out;
 }
 
+String loginStateJson(Provider& p);
+
 void handleConfig() {
   const Settings& s = *gSettings;
   String out;
@@ -288,7 +296,8 @@ void handleConfig() {
            "\",\"city\":\"" + p.cityKey() +
            "\",\"timetable\":" + (p.timetable() ? "true" : "false") + ",\"check\":" +
            (p.canCheckLogin() ? "true" : "false") + ",\"signupUrl\":\"" + jsonEscape(p.signupUrl() ? p.signupUrl() : "") +
-           "\",\"signup\":\"" + jsonEscape(p.signupSteps() ? p.signupSteps() : "") + "\",\"search\":\"" +
+           "\",\"signup\":\"" + jsonEscape(p.signupSteps() ? p.signupSteps() : "") + "\",\"help\":\"" +
+           jsonEscape(p.loginHelp() ? p.loginHelp() : "") + "\",\"state\":" + loginStateJson(p) + ",\"search\":\"" +
            jsonEscape(p.searchHint() ? p.searchHint() : "") + "\",\"creds\":[";
     // Login/key fields for this provider only; secrets are never sent back.
     const CredField* f;
@@ -309,6 +318,13 @@ void handleConfig() {
          jsonEscape(otaAvailable()) + "\",\"status\":\"" + jsonEscape(otaStatus()) + "\"}" +
          ",\"networks\":" + networksJson() + "}";
   server.send(200, "application/json", out);
+}
+
+// The saved login's state (no network, no login spent): {"level":1|0|-1,"message":"..."}
+String loginStateJson(Provider& p) {
+  static char msg[512];
+  int level = p.loginStatus(credsFor(*gSettings, p), msg, sizeof msg);
+  return String("{\"level\":") + level + ",\"message\":\"" + jsonEscape(msg) + "\"}";
 }
 
 String choicesJson(const StopChoice* c, int n, const char* error) {
@@ -398,7 +414,7 @@ void handleCheckLogin() {
     return;
   }
   bool ok = false;
-  static char msg[240];
+  static char msg[512];
   if (WiFi.status() != WL_CONNECTED) {
     snprintf(msg, sizeof msg,
              "The tracker isn't on the internet yet. Save your Wi-Fi first, then check from %s.local.", gHostName);

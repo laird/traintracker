@@ -177,21 +177,29 @@ void test_njt_token_lifecycle() {
   TEST_ASSERT_EQUAL_STRING("login refused", r.error);
   TEST_ASSERT_EQUAL(0, refused.count("getTripUpdates"));
 
-  // 2. Refused: the account may not be approved yet (it took us 4 days), so
-  //    the tracker tries again once a day, not sooner.
-  gNow += 23 * 3600;
+  // 2. Refused (a wrong password, or an account not approved yet): the
+  //    tracker never tries again by itself -- not the next minute, not days later.
   MockFetcher f;
   f.on("getToken", text(kTokenOk));
   f.on("getTripUpdates", trips.b);
-  n = 0;
+  f.on("getAlerts", text("\x0a\x00"));
+  for (int day = 0; day < 5; day++, gNow += 86400) {
+    n = 0;
+    r = njt.live(query("njt", "125", "10"), login(), f, 0, out, &n, 4);
+    TEST_ASSERT_FALSE(r.ok);
+    TEST_ASSERT_EQUAL_STRING("login refused", r.error);
+  }
+  TEST_ASSERT_EQUAL(0, (int)f.urls.size());
+  // ... and after a restart, still not.
+  njt.forget();
   r = njt.live(query("njt", "125", "10"), login(), f, 0, out, &n, 4);
-  TEST_ASSERT_FALSE(r.ok);
-  TEST_ASSERT_EQUAL_STRING("login wait", r.error);
+  TEST_ASSERT_EQUAL_STRING("login refused", r.error);
   TEST_ASSERT_EQUAL(0, (int)f.urls.size());
 
-  // 3. A day later (the account is active now): logs in, fetches, and the
-  //    login form carried the credentials.
-  gNow += 3600;
+  // 3. The approval email arrives; the person presses Check login: it logs
+  //    in (the login form carried the credentials), and live data follows.
+  char msg[300];
+  TEST_ASSERT_TRUE_MESSAGE(njt.checkLogin(login(), f, msg, sizeof msg), msg);
   n = 0;
   r = njt.live(query("njt", "125", "10"), login(), f, 0, out, &n, 4);
   TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
@@ -199,13 +207,13 @@ void test_njt_token_lifecycle() {
   TEST_ASSERT_EQUAL_STRING("NY Penn", out[0].dest);
   TEST_ASSERT_NOT_NULL(strstr(f.bodies[0].c_str(), "name=\"username\"\r\n\r\nme\r\n"));
   TEST_ASSERT_NOT_NULL(strstr(f.bodies[0].c_str(), "name=\"password\"\r\n\r\npw\r\n"));
-  TEST_ASSERT_NOT_NULL(strstr(f.bodies[1].c_str(), "tok-123"));
+  TEST_ASSERT_NOT_NULL(strstr(f.bodies[2].c_str(), "tok-123"));  // getTripUpdates, after getAlerts
 
   // 4. The token is reused.
   n = 0;
   njt.live(query("njt", "125", "10"), login(), f, 0, out, &n, 4);
   TEST_ASSERT_EQUAL(1, f.count("getToken"));
-  TEST_ASSERT_EQUAL(2, f.count("getTripUpdates"));
+  TEST_ASSERT_EQUAL(2, f.count("getTripUpdates"));  // (the login check used getAlerts)
 
   // 5. A restart (power cut, update): the stored token is used, no new login.
   njt.forget();
@@ -269,7 +277,7 @@ void test_njt_daily_login_limit() {
   TEST_ASSERT_EQUAL_STRING("unknown user ID", r.error);
   for (int minute = 0; minute <= 3 * 24 * 60; minute++, gNow += 60)
     njt.live(query("njt", "125", "10"), login(), wrongUser, 0, out, &n, 4);
-  TEST_ASSERT_EQUAL(4, wrongUser.count("getToken"));  // once a day: now and the 3 days after
+  TEST_ASSERT_EQUAL(1, wrongUser.count("getToken"));  // refused: never retried by itself
 
   // Offline or server trouble: retried sooner (20, 40, 80 ... minutes).
   gNow += 2 * 86400;
@@ -303,7 +311,7 @@ void test_njt_check_login() {
   gNow += 3 * 86400;
   njt.forget();
   gStore.kv.clear();
-  char msg[200];
+  char msg[512];
   TEST_ASSERT_TRUE(njt.canCheckLogin());
   MockFetcher none;
   TEST_ASSERT_FALSE(njt.checkLogin(CredValues(), none, msg, sizeof msg));
@@ -348,6 +356,22 @@ void test_njt_check_login() {
       {"overused", R"({"errorMessage":"Daily usage limit:10. Your current daily usage: 11"})", 200, "10 logins"},
       {"overused500", R"({"errorMessage":"Daily usage limit:10. Your current daily usage: 11"})", 500, "10 logins"},
   };
+  // The setup page's status line (no login spent): the refusal stays visible.
+  {
+    gNow += 120;
+    CredValues c;
+    c.v[0] = "notyet";
+    c.v[1] = "pw";
+    MockFetcher r;
+    r.on("getToken", text(R"({"Authenticated":"False","UserToken":""})"));
+    njt.checkLogin(c, r, msg, sizeof msg);
+    TEST_ASSERT_EQUAL(-1, njt.loginStatus(c, msg, sizeof msg));
+    TEST_ASSERT_NOT_NULL(strstr(msg, "approval email"));
+    TEST_ASSERT_NOT_NULL(strstr(msg, "won't try this login again"));
+    TEST_ASSERT_EQUAL(1, r.count("getToken"));
+    TEST_ASSERT_NOT_NULL(strstr(njt.loginHelp(), "registration/reset"));
+    TEST_ASSERT_NOT_NULL(strstr(njt.loginHelp(), "10 logins a day"));
+  }
   for (auto& k : cases) {
     gNow += 86400;  // a new day each, so the tracker's own limits stay out of it
     CredValues c;

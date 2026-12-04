@@ -75,8 +75,13 @@ class NjtSession {
   void dropToken() { setToken(""); }
   void forget();  // as after a restart: what's in memory is gone, what's stored stays
 
-  // When the next login may happen (0 = now); for showing on the setup page.
+  // When the next login may happen by itself: 0 = now, -1 = only when the
+  // person asks (NJ Transit refused the login).
   time_t nextLogin() const { return nextTry_; }
+  // The last login's failure ("login refused", "daily limit", ...), nullptr if
+  // it worked or none was tried; and when (unix time).
+  const char* lastError() const;
+  time_t lastFailure() const { return lastFail_; }
 
   // The tracker's own cap, under NJ Transit's 10 a day: the rest are left
   // for the account holder (the Swagger page, curl, ...).
@@ -96,7 +101,9 @@ class NjtSession {
   time_t logins_[kMaxLoginsPerDay] = {};
   int numLogins_ = 0;
   int fails_ = 0;        // failed logins in a row
-  time_t nextTry_ = 0;   // no login before this
+  time_t nextTry_ = 0;   // no login before this (-1: only when asked)
+  time_t lastFail_ = 0;
+  int failCode_ = 0;     // why the last login failed (see njt_api.cpp)
   uint32_t account_ = 0;  // hash of the login in use
 };
 

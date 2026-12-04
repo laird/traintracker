@@ -63,16 +63,16 @@ const NjtEndpoint kEndpoints[] = {
 };
 const int kNumEndpoints = sizeof kEndpoints / sizeof kEndpoints[0];
 
-// What a failed login means for the next try.
-enum Kind { kNoFail = 0, kRefused = 1, kDaily = 2, kOther = 3 };
-
-Kind kindOf(const char* error) {
-  if (!error) return kNoFail;
-  if (!strcmp(error, "login refused") || !strcmp(error, "unknown user ID") || !strcmp(error, "login missing"))
-    return kRefused;
-  if (!strcmp(error, "daily limit")) return kDaily;
-  return kOther;
+// Why the last login failed, as kept across restarts.
+const char* const kFailNames[] = {nullptr, "login refused", "unknown user ID", "login missing", "daily limit", "offline",
+                                  "login HTTP error", "bad reply"};
+const int kNumFailNames = sizeof kFailNames / sizeof kFailNames[0];
+int failCode(const char* error) {
+  for (int i = 1; i < kNumFailNames; i++)
+    if (error && !strcmp(error, kFailNames[i])) return i;
+  return error ? 6 : 0;
 }
+bool refusal(int code) { return code >= 1 && code <= 3; }  // NJ Transit said no to this login
 
 // Start of tomorrow, local time (NJ Transit resets its daily counts at midnight).
 time_t nextMidnight(time_t now) {
@@ -112,12 +112,15 @@ const char* njtLoginMessage(const char* err) {
   if (!err) return "NJ Transit didn't accept the login.";
   if (!strcmp(err, "login refused"))
     return "NJ Transit refused the user ID or password. If you registered recently, your account may not be "
-           "approved yet (it took us 4 days): the tracker tries again once a day.";
+           "approved yet: wait for NJ Transit's approval email (ours took 4\u00bd days), then press Check login. "
+           "Otherwise check the password: sign in on NJ Transit's developer site to test it, or reset it there. "
+           "The tracker won't try this login again by itself.";
   if (!strcmp(err, "unknown user ID"))
     return "NJ Transit doesn't know that user ID. Use your developer user ID (like LAIRD), not your email address. "
-           "If you registered recently, the account may not be active yet: the tracker tries again once a day.";
+           "If you registered recently, the account may not be set up yet: wait for the approval email. "
+           "The tracker won't try this login again by itself.";
   if (!strcmp(err, "daily limit"))
-    return "NJ Transit's 10 logins for today are used up (they reset at midnight). The tracker will log in tomorrow.";
+    return "NJ Transit's 10 logins for today are used up. They reset at midnight; the tracker tries once after that.";
   if (!strcmp(err, "login limit"))
     return "The tracker has used its 6 logins for the last 24 hours, leaving NJ Transit's other 4 for you. Try later.";
   if (!strcmp(err, "login wait")) return "The tracker logged in a moment ago. Try again in a minute.";
@@ -132,8 +135,12 @@ void NjtSession::key(char* out, size_t cap, const char* what) const {
   snprintf(out, cap, "%s%s", kStoreKey[api_], what);
 }
 
+const char* NjtSession::lastError() const { return failCode_ ? kFailNames[failCode_] : nullptr; }
+
 void NjtSession::forget() {
   token_[0] = 0;
+  failCode_ = 0;
+  lastFail_ = 0;
   restored_ = false;
   account_ = 0;
   numLogins_ = 0;
@@ -160,12 +167,19 @@ void NjtSession::restore() {
   key(k, sizeof k, "Logins");
   char h[140] = "";
   if (!s->get(k, h, sizeof h)) return;
-  // "nextTry fails t1 t2 ...": earliest next login, failures in a row, recent login times.
+  // "nextTry fails lastFail failCode t1 t2 ...": earliest next login (-1 =
+  // only when asked), failures in a row, when and why the last one failed,
+  // recent login times.
   char* end;
   const char* p = h;
   nextTry_ = (time_t)strtoll(p, &end, 10);
   p = end;
   fails_ = (int)strtol(p, &end, 10);
+  p = end;
+  lastFail_ = (time_t)strtoll(p, &end, 10);
+  p = end;
+  failCode_ = (int)strtol(p, &end, 10);
+  if (failCode_ < 0 || failCode_ >= kNumFailNames) failCode_ = 0;
   p = end;
   numLogins_ = 0;
   while (numLogins_ < kMaxLoginsPerDay) {
@@ -180,7 +194,7 @@ void NjtSession::saveHistory() {
   ProviderStore* s = providerStore();
   if (!s) return;
   char h[140], k[16];
-  int n = snprintf(h, sizeof h, "%lld %d", (long long)nextTry_, fails_);
+  int n = snprintf(h, sizeof h, "%lld %d %lld %d", (long long)nextTry_, fails_, (long long)lastFail_, failCode_);
   for (int i = 0; i < numLogins_ && n < (int)sizeof h; i++)
     n += snprintf(h + n, sizeof h - n, " %lld", (long long)logins_[i]);
   key(k, sizeof k, "Logins");
@@ -207,6 +221,7 @@ void NjtSession::checkAccount(const CredValues& c) {
   setToken("");
   fails_ = 0;
   nextTry_ = 0;
+  failCode_ = 0;
   saveHistory();
 }
 
@@ -223,9 +238,9 @@ bool NjtSession::ensureToken(const CredValues& c, Fetcher& f, const char** error
 // Exchange the login for a token, within the limits:
 //  * at most kMaxLoginsPerDay in any 24 hours (NJ Transit allows 10 a day);
 //  * at least 10 minutes apart (1 minute when someone presses "Check login");
-//  * after a refused login, once a day: the account may simply not be
-//    approved yet, which can take days -- the tracker keeps the login and
-//    starts working the day it is;
+//  * after NJ Transit refuses the login (wrong password, unknown user ID, or
+//    an account not approved yet): never again by itself. The person enters
+//    a new login, or presses "Check login" once the approval email arrives;
 //  * after NJ Transit's own daily limit: not before midnight;
 //  * after other failures (offline, server trouble): 20, 40, 80 ... minutes, up to 6 hours.
 bool NjtSession::login(const CredValues& c, Fetcher& f, const char** error, bool now) {
@@ -236,12 +251,10 @@ bool NjtSession::login(const CredValues& c, Fetcher& f, const char** error, bool
     *error = "login limit";
     return false;
   }
-  bool dailyBlocked = fails_ >= 100 && nextTry_ > t;  // NJ Transit's own daily limit (see below)
-  if (!now || dailyBlocked) {
-    if (nextTry_ > t) {
-      *error = dailyBlocked ? "daily limit" : "login wait";
-      return false;
-    }
+  bool dailyBlocked = failCode_ == 4 && nextTry_ > t;  // NJ Transit's own daily limit
+  if (dailyBlocked || (!now && (nextTry_ == -1 || nextTry_ > t))) {
+    *error = nextTry_ == -1 || dailyBlocked ? kFailNames[failCode_] : "login wait";
+    return false;
   }
   time_t gap = now ? 60 : 600;
   if (numLogins_ && t - logins_[numLogins_ - 1] < gap) {
@@ -285,23 +298,20 @@ bool NjtSession::login(const CredValues& c, Fetcher& f, const char** error, bool
   if (ok) {
     fails_ = 0;
     nextTry_ = 0;
+    failCode_ = 0;
     setToken(token);
   } else {
-    switch (kindOf(err)) {
-      case kRefused:  // wrong login, or an account not approved yet: once a day
-        fails_ = fails_ >= 100 ? 1 : fails_ + 1;
-        nextTry_ = t + 86400;
-        break;
-      case kDaily:  // fails_ >= 100 marks "NJ Transit's daily limit"
-        fails_ = 100;
-        nextTry_ = nextMidnight(t) + 600;
-        break;
-      default: {
-        fails_ = fails_ >= 100 ? 1 : fails_ + 1;
-        time_t wait = 600;
-        for (int i = 0; i < fails_ && wait < 6 * 3600; i++) wait *= 2;
-        nextTry_ = t + (wait > 6 * 3600 ? 6 * 3600 : wait);
-      }
+    failCode_ = failCode(err);
+    lastFail_ = t;
+    fails_++;
+    if (refusal(failCode_)) {
+      nextTry_ = -1;  // only when the person asks (new login, or Check login)
+    } else if (failCode_ == 4) {
+      nextTry_ = nextMidnight(t) + 600;
+    } else {
+      time_t wait = 600;
+      for (int i = 0; i < fails_ && wait < 6 * 3600; i++) wait *= 2;
+      nextTry_ = t + (wait > 6 * 3600 ? 6 * 3600 : wait);
     }
     *error = err;
   }
