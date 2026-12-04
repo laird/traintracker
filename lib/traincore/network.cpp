@@ -191,6 +191,11 @@ Resolved resolve(const Query& q) {
   if (!r.net) return r;
   r.station = stationIndex(*r.net, q.stop);
   r.line = lineIndex(*r.net, q.route);
+  // Railroads renumber routes now and then (NJ Transit did in Dec 2026): if
+  // the saved number now means another line, follow the line by its name.
+  if (q.routeName[0] && (r.line < 0 || strcmp(r.net->lines[r.line].name, q.routeName)))
+    for (int i = 0; i < r.net->numLines; i++)
+      if (!strcmp(r.net->lines[i].name, q.routeName)) r.line = i;
   r.inbound = q.inbound;
   return r;
 }

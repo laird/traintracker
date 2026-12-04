@@ -4,6 +4,7 @@
 #include "../helpers/helpers.h"
 #include "../helpers/provider_checks.h"
 #include "njt.h"
+#include "settings.h"
 
 
 void test_njt_multipart() {
@@ -32,16 +33,16 @@ void test_njt_token() {
 
 void test_njt_feed() {
   // NJ Transit trips through the same GTFS-RT decoder: Princeton Jct (125) on
-  // the Northeast Corridor (route 9). NJT's direction_id 0 = toward New York.
+  // the Northeast Corridor (route 10). NJT's direction_id 0 = toward New York.
   Pb f = feed({
-      entity("NY1", {stu("125", 1000), stu("105", 4000)}, 0, "9", 0),  // to NY Penn
-      entity("TR1", {stu("125", 1100), stu("148", 1700)}, 0, "9", 1),  // to Trenton
-      entity("NY2", {stu("125", 1200), stu("105", 4200)}, 0, "9"),     // no direction_id: from the timetable
+      entity("NY1", {stu("125", 1000), stu("105", 4000)}, 0, "10", 0),  // to NY Penn
+      entity("TR1", {stu("125", 1100), stu("148", 1700)}, 0, "10", 1),  // to Trenton
+      entity("NY2", {stu("125", 1200), stu("105", 4200)}, 0, "10"),     // no direction_id: from the timetable
   });
   Departure out[4];
   int n = 0;
   MemorySource src(f.b.data(), f.b.size());
-  GtfsRtResult r = parseGtfsRt(src, f.b.size(), resolve(query("njt", "125", "9", true)), 0, out, &n, 4);
+  GtfsRtResult r = parseGtfsRt(src, f.b.size(), resolve(query("njt", "125", "10", true)), 0, out, &n, 4);
   TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
   TEST_ASSERT_EQUAL(2, n);
   TEST_ASSERT_EQUAL_STRING("NY1", out[0].trip);
@@ -60,6 +61,69 @@ static CredValues login() {
   return c;
 }
 
+// NJ Transit's real trip-updates feed (getTripUpdates, Dec 3 2026 21:15 EST,
+// 58 trips), against the timetable: every trip on its line, the right
+// direction, delays, and the tracks NJ Transit gives as stop_headsign "Track:3".
+void test_njt_recorded_feed() {
+  std::vector<uint8_t> pb = readFile("test/data/njt.pb");
+  auto run = [&](const char* stop, const char* route, bool in, Departure* out, int cap) {
+    int n = 0;
+    MemorySource src(pb.data(), pb.size());
+    GtfsRtResult r = parseGtfsRt(src, pb.size(), resolve(query("njt", stop, route, in)), 0, out, &n, cap);
+    TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+    TEST_ASSERT_EQUAL(58, r.tripsSeen);
+    return n;
+  };
+  const NetData& net = *agencyByKey("njt");
+  Departure out[16];
+  // Princeton Jct., Northeast Corridor, toward New York: 3 trains.
+  int n = run("125", "10", true, out, 16);
+  TEST_ASSERT_EQUAL(3, n);
+  assertSorted(out, n);
+  TEST_ASSERT_EQUAL_STRING("1745", out[0].trip);
+  TEST_ASSERT_EQUAL(84, out[0].delaySec);
+  TEST_ASSERT_EQUAL_STRING("1", out[0].track);
+  TEST_ASSERT_EQUAL_STRING("NY Penn", out[0].dest);
+  TEST_ASSERT_EQUAL_STRING("Northeast Corridor", net.lines[out[0].line].name);
+  // ... and toward Trenton: 5, all with a track.
+  n = run("125", "10", false, out, 16);
+  TEST_ASSERT_EQUAL(5, n);
+  for (int i = 0; i < n; i++) {
+    TEST_ASSERT_EQUAL_STRING("Trenton", out[i].dest);
+    TEST_ASSERT_EQUAL_STRING("4", out[i].track);
+  }
+  // Secaucus Lower Level: lettered tracks; Pascack Valley trains named right.
+  n = run("38174", "", false, out, 16);
+  TEST_ASSERT_EQUAL(7, n);
+  bool pascack = false;
+  for (int i = 0; i < n; i++) {
+    TEST_ASSERT_TRUE(out[i].track[0] >= 'A' && out[i].track[0] <= 'Z');
+    if (!strcmp(out[i].trip, "2858")) pascack = !strcmp(net.lines[out[i].line].name, "Pascack Valley");
+  }
+  TEST_ASSERT_TRUE(pascack);
+  // New York Penn: every train leaving maps to one of the timetable's lines.
+  n = run("105", "", false, out, 16);
+  TEST_ASSERT_GREATER_THAN(10, n);
+  for (int i = 0; i < n; i++) TEST_ASSERT_TRUE_MESSAGE(out[i].line >= 0, out[i].trip);
+}
+
+// NJ Transit renumbered its routes in Dec 2026 (the Northeast Corridor went
+// from 9 to 10, and 9 became the Meadowlands line). A saved choice follows
+// the line by name, so it doesn't silently switch lines.
+void test_njt_renumbered_route() {
+  Query q = query("njt", "125", "9", true);  // saved under the old number
+  snprintf(q.routeName, sizeof q.routeName, "Northeast Corridor");
+  Resolved r = resolve(q);
+  TEST_ASSERT_EQUAL_STRING("Northeast Corridor", r.net->lines[r.line].name);
+  // Saving from the setup page records the name.
+  Settings s;
+  snprintf(s.ssid, sizeof s.ssid, "home");
+  s.query = query("njt", "125", "10", true);
+  snprintf(s.city, sizeof s.city, "nyc");
+  TEST_ASSERT_NULL(validateSettings(s));
+  TEST_ASSERT_EQUAL_STRING("Northeast Corridor", s.query.routeName);
+}
+
 void test_njt_credentials() {
   Provider& njt = *providerByKey("njt");
   const CredField* f;
@@ -73,7 +137,7 @@ void test_njt_credentials() {
   Departure out[2];
   int n = 0;
   MockFetcher fetch;
-  LiveResult r = njt.live(query("njt", "125", "9"), CredValues(), fetch, 0, out, &n, 2);
+  LiveResult r = njt.live(query("njt", "125", "10"), CredValues(), fetch, 0, out, &n, 2);
   TEST_ASSERT_FALSE(r.ok);
   TEST_ASSERT_EQUAL(0, (int)fetch.urls.size());  // no login attempted without credentials
 }
@@ -100,7 +164,7 @@ static const char* kInvalidToken = R"({"errorMessage":"Invalid token."})";      
 void test_njt_token_lifecycle() {
   Provider& njt = *providerByKey("njt");
   setProviderStore(&gStore);
-  Pb trips = feed({entity("NY1", {stu("125", 1000), stu("105", 4000)}, 0, "9", 0)});
+  Pb trips = feed({entity("NY1", {stu("125", 1000), stu("105", 4000)}, 0, "10", 0)});
   Departure out[4];
   int n;
 
@@ -108,7 +172,7 @@ void test_njt_token_lifecycle() {
   MockFetcher refused;
   refused.on("getToken", text(kTokenRefused));
   n = 0;
-  LiveResult r = njt.live(query("njt", "125", "9"), login(), refused, 0, out, &n, 4);
+  LiveResult r = njt.live(query("njt", "125", "10"), login(), refused, 0, out, &n, 4);
   TEST_ASSERT_FALSE(r.ok);
   TEST_ASSERT_EQUAL_STRING("login refused", r.error);
   TEST_ASSERT_EQUAL(0, refused.count("getTripUpdates"));
@@ -119,7 +183,7 @@ void test_njt_token_lifecycle() {
   f.on("getToken", text(kTokenOk));
   f.on("getTripUpdates", trips.b);
   n = 0;
-  r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
+  r = njt.live(query("njt", "125", "10"), login(), f, 0, out, &n, 4);
   TEST_ASSERT_FALSE(r.ok);
   TEST_ASSERT_EQUAL_STRING("login wait", r.error);
   TEST_ASSERT_EQUAL(0, (int)f.urls.size());
@@ -127,7 +191,7 @@ void test_njt_token_lifecycle() {
   // 3. Later: logs in, fetches, and the login form carried the credentials.
   gNow += 6 * 60;
   n = 0;
-  r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
+  r = njt.live(query("njt", "125", "10"), login(), f, 0, out, &n, 4);
   TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
   TEST_ASSERT_EQUAL(1, n);
   TEST_ASSERT_EQUAL_STRING("NY Penn", out[0].dest);
@@ -137,25 +201,25 @@ void test_njt_token_lifecycle() {
 
   // 4. The token is reused.
   n = 0;
-  njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
+  njt.live(query("njt", "125", "10"), login(), f, 0, out, &n, 4);
   TEST_ASSERT_EQUAL(1, f.count("getToken"));
   TEST_ASSERT_EQUAL(2, f.count("getTripUpdates"));
 
   // 5. A restart (power cut, update): the stored token is used, no new login.
   njt.forget();
   n = 0;
-  r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
+  r = njt.live(query("njt", "125", "10"), login(), f, 0, out, &n, 4);
   TEST_ASSERT_TRUE(r.ok);
   TEST_ASSERT_EQUAL(1, f.count("getToken"));
 
   // 6. Network trouble or a busy server: the token is kept.
   MockFetcher flaky;
   flaky.on("getTripUpdates", {}, -1);
-  r = njt.live(query("njt", "125", "9"), login(), flaky, 0, out, &n, 4);
+  r = njt.live(query("njt", "125", "10"), login(), flaky, 0, out, &n, 4);
   TEST_ASSERT_FALSE(r.ok);
   flaky.routes.clear();
   flaky.on("getTripUpdates", text("Service Unavailable"), 503);
-  r = njt.live(query("njt", "125", "9"), login(), flaky, 0, out, &n, 4);
+  r = njt.live(query("njt", "125", "10"), login(), flaky, 0, out, &n, 4);
   TEST_ASSERT_FALSE(r.ok);
   TEST_ASSERT_EQUAL(0, flaky.count("getToken"));
 
@@ -163,13 +227,13 @@ void test_njt_token_lifecycle() {
   //    login 10 minutes after the last one.
   MockFetcher expired;
   expired.on("getTripUpdates", text(kInvalidToken), 500);
-  r = njt.live(query("njt", "125", "9"), login(), expired, 0, out, &n, 4);
+  r = njt.live(query("njt", "125", "10"), login(), expired, 0, out, &n, 4);
   TEST_ASSERT_FALSE(r.ok);
   TEST_ASSERT_EQUAL_STRING("token expired", r.error);
   TEST_ASSERT_EQUAL_STRING("", gStore.kv["njtToken"].c_str());
   gNow += 601;
   n = 0;
-  r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
+  r = njt.live(query("njt", "125", "10"), login(), f, 0, out, &n, 4);
   TEST_ASSERT_TRUE(r.ok);
   TEST_ASSERT_EQUAL(2, f.count("getToken"));
 }
@@ -188,7 +252,7 @@ void test_njt_daily_login_limit() {
   const char* lastError = "";
   for (int minute = 0; minute < 24 * 60; minute++, gNow += 60) {
     if (minute % 97 == 0) njt.forget();  // restarts don't reset the count
-    LiveResult r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
+    LiveResult r = njt.live(query("njt", "125", "10"), login(), f, 0, out, &n, 4);
     lastError = r.error ? r.error : "";
   }
   TEST_ASSERT_EQUAL(6, f.count("getToken"));
@@ -199,10 +263,10 @@ void test_njt_daily_login_limit() {
   gNow += 2 * 86400;
   MockFetcher wrongUser;
   wrongUser.on("getToken", text(R"({"errorMessage":"Missing user account."})"), 500);
-  LiveResult r = njt.live(query("njt", "125", "9"), login(), wrongUser, 0, out, &n, 4);
+  LiveResult r = njt.live(query("njt", "125", "10"), login(), wrongUser, 0, out, &n, 4);
   TEST_ASSERT_EQUAL_STRING("unknown user ID", r.error);
   for (int minute = 0; minute < 120; minute++, gNow += 60)
-    njt.live(query("njt", "125", "9"), login(), wrongUser, 0, out, &n, 4);
+    njt.live(query("njt", "125", "10"), login(), wrongUser, 0, out, &n, 4);
   TEST_ASSERT_EQUAL(3, wrongUser.count("getToken"));  // at 0, +20 and +60 minutes
 
   // Fixed on the setup page (the user ID instead of the email): tried right away.
@@ -211,8 +275,8 @@ void test_njt_daily_login_limit() {
   fixed.v[1] = "pw";
   MockFetcher good;
   good.on("getToken", text(kTokenOk));
-  good.on("getTripUpdates", feed({entity("NY1", {stu("125", 1000), stu("105", 4000)}, 0, "9", 0)}).b);
-  r = njt.live(query("njt", "125", "9"), fixed, good, 0, out, &n, 4);
+  good.on("getTripUpdates", feed({entity("NY1", {stu("125", 1000), stu("105", 4000)}, 0, "10", 0)}).b);
+  r = njt.live(query("njt", "125", "10"), fixed, good, 0, out, &n, 4);
   TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
   TEST_ASSERT_EQUAL(1, good.count("getToken"));
   setProviderStore(nullptr);
@@ -230,8 +294,8 @@ void test_njt_search_and_directions() {
 }
 
 void test_njt_schedule() {
-  checkSchedule("njt", "125", "9", true, "NY Penn", "Newark Penn");
-  checkSchedule("njt", "125", "9", false, "Trenton");
+  checkSchedule("njt", "125", "10", true, "NY Penn", "Newark Penn");
+  checkSchedule("njt", "125", "10", false, "Trenton");
 }
 
 void setUp() {}
@@ -244,6 +308,8 @@ int main() {
   RUN_TEST(test_njt_multipart);
   RUN_TEST(test_njt_token);
   RUN_TEST(test_njt_feed);
+  RUN_TEST(test_njt_recorded_feed);
+  RUN_TEST(test_njt_renumbered_route);
   RUN_TEST(test_njt_credentials);
   RUN_TEST(test_njt_token_lifecycle);
   RUN_TEST(test_njt_daily_login_limit);

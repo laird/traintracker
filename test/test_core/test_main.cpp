@@ -204,8 +204,8 @@ void test_station_lookup() {
   TEST_ASSERT_EQUAL(sst, stationIndex(mbta, "NEC-2287-13"));  // a platform: its parent station
   TEST_ASSERT_EQUAL(-1, stationIndex(mbta, "nope"));
   const NetData& njt = *agencyByKey("njt");
-  TEST_ASSERT_EQUAL(lineIndex(njt, "10|11"), lineIndex(njt, "11"));  // merged line, either route id
-  TEST_ASSERT_EQUAL_STRING("North Jersey Coast", njt.lines[lineIndex(njt, "10")].name);
+  TEST_ASSERT_EQUAL(lineIndex(njt, "11|12"), lineIndex(njt, "12"));  // merged line, either route id
+  TEST_ASSERT_EQUAL_STRING("North Jersey Coast", njt.lines[lineIndex(njt, "11")].name);
   TEST_ASSERT_EQUAL(4, numAgencies());
 }
 

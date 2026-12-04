@@ -1,6 +1,7 @@
 #include "gtfs_rt.h"
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <initializer_list>
@@ -16,6 +17,7 @@ enum : uint32_t {
   kTuTrip = 1, kTuStopTimeUpdate = 2,
   kTripId = 1, kTripScheduleRel = 4, kTripRouteId = 5, kTripDirectionId = 6,
   kStuArrival = 2, kStuDeparture = 3, kStuStopId = 4, kStuScheduleRel = 5,
+  kStuProperties = 6,      // StopTimeProperties { 1: assigned_stop_id, 2: stop_headsign } (NJ Transit: "Track:3")
   kStuMtaRailroad = 1005,  // MTA extension: { 1: track, 2: trainStatus }
   kSteDelay = 1, kSteTime = 2,
 };
@@ -174,6 +176,23 @@ bool parseMtaRailroad(Reader& r, uint32_t end, char (&track)[4], char (&status)[
   return !r.error;
 }
 
+// StopTimeProperties: NJ Transit gives the track as stop_headsign "Track:3"
+// (and "Track:" with nothing until it's announced).
+bool parseStopProperties(Reader& r, uint32_t end, char (&track)[4]) {
+  char headsign[24] = {0};
+  uint32_t f, w;
+  while (r.key(end, &f, &w)) {
+    bool ok = f == 2 && w == kWireLen ? r.string(end, headsign, sizeof headsign) : r.skip(w, end);
+    if (!ok) return false;
+  }
+  if (!strncmp(headsign, "Track:", 6) && !track[0]) {
+    const char* p = headsign + 6;
+    while (*p == ' ') p++;
+    snprintf(track, sizeof track, "%s", p);
+  }
+  return !r.error;
+}
+
 bool parseStopTimeUpdate(Reader& r, uint32_t end, const NetData& net, TripState* t) {
   char stopId[24] = {0}, track[4] = {0}, status[16] = {0};
   int64_t arr = 0, dep = 0;
@@ -188,6 +207,8 @@ bool parseStopTimeUpdate(Reader& r, uint32_t end, const NetData& net, TripState*
     else if (f == kStuScheduleRel && w == kWireVarint) ok = r.varint(&rel);
     else if (f == kStuMtaRailroad && w == kWireLen)
       ok = r.length(end, &sub) && parseMtaRailroad(r, sub, track, status);
+    else if (f == kStuProperties && w == kWireLen)
+      ok = r.length(end, &sub) && parseStopProperties(r, sub, track);
     else ok = r.skip(w, end);
     if (!ok) return false;
   }

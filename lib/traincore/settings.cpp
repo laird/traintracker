@@ -99,7 +99,10 @@ const char* validateSettings(Settings& s) {
     else if (!strcmp(s.query.dir, "in")) s.query.inbound = true;
     s.query.dir[0] = 0;
     if (resolve(s.query).station < 0) return "Please pick a station.";
+    s.query.routeName[0] = 0;
     if (!queryValid(s.query)) s.query.route[0] = 0;  // line doesn't stop there: watch every line
+    Resolved r = resolve(s.query);
+    if (r.line >= 0) copyStr(s.query.routeName, sizeof s.query.routeName, r.net->lines[r.line].name);
     copyStr(s.query.stopName, sizeof s.query.stopName, resolve(s.query).net->stations[resolve(s.query).station].name);
   }
   if (!s.hasWifi()) return "Please pick a Wi-Fi network.";

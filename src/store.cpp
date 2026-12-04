@@ -24,6 +24,7 @@ void loadSettings(Settings& s) {
   if (p.isKey("agency")) p.getString("agency", s.query.agency, sizeof s.query.agency);
   if (p.isKey("stopid")) p.getString("stopid", s.query.stop, sizeof s.query.stop);
   if (p.isKey("routeid")) p.getString("routeid", s.query.route, sizeof s.query.route);
+  if (p.isKey("routeName")) p.getString("routeName", s.query.routeName, sizeof s.query.routeName);
   s.query.inbound = p.getBool("inbound", s.query.inbound);
   Timing& t = s.timing;
   t.tooLate = p.getUChar("tooLate", t.tooLate);
@@ -47,6 +48,7 @@ void saveSettings(const Settings& s) {
   p.putString("agency", s.query.agency);
   p.putString("stopid", s.query.stop);
   p.putString("routeid", s.query.route);
+  p.putString("routeName", s.query.routeName);
   p.putBool("inbound", s.query.inbound);
   p.putUChar("tooLate", s.timing.tooLate);
   p.putUChar("leaveFrom", s.timing.leaveFrom);

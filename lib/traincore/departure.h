@@ -12,6 +12,8 @@ struct Query {
   bool inbound = true;     // timetable providers: toward the city (NYC / Boston)
   char stopName[48] = "";  // search providers: the stop's name as picked on the setup page
   char dir[32] = "";       // search providers: direction/platform filter, "" = any
+  char routeName[32] = ""; // railroads: the line's name as picked ("Northeast Corridor"), so the
+                           // choice survives a railroad renumbering its routes in a new timetable
 };
 
 // One train leaving the origin station.
