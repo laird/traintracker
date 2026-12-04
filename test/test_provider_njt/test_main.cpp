@@ -177,8 +177,9 @@ void test_njt_token_lifecycle() {
   TEST_ASSERT_EQUAL_STRING("login refused", r.error);
   TEST_ASSERT_EQUAL(0, refused.count("getTripUpdates"));
 
-  // 2. After a failure, the next try waits 20 minutes (then 40, 80 ...).
-  gNow += 15 * 60;
+  // 2. Refused: the account may not be approved yet (it took us 4 days), so
+  //    the tracker tries again once a day, not sooner.
+  gNow += 23 * 3600;
   MockFetcher f;
   f.on("getToken", text(kTokenOk));
   f.on("getTripUpdates", trips.b);
@@ -188,8 +189,9 @@ void test_njt_token_lifecycle() {
   TEST_ASSERT_EQUAL_STRING("login wait", r.error);
   TEST_ASSERT_EQUAL(0, (int)f.urls.size());
 
-  // 3. Later: logs in, fetches, and the login form carried the credentials.
-  gNow += 6 * 60;
+  // 3. A day later (the account is active now): logs in, fetches, and the
+  //    login form carried the credentials.
+  gNow += 3600;
   n = 0;
   r = njt.live(query("njt", "125", "10"), login(), f, 0, out, &n, 4);
   TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
@@ -265,9 +267,20 @@ void test_njt_daily_login_limit() {
   wrongUser.on("getToken", text(R"({"errorMessage":"Missing user account."})"), 500);
   LiveResult r = njt.live(query("njt", "125", "10"), login(), wrongUser, 0, out, &n, 4);
   TEST_ASSERT_EQUAL_STRING("unknown user ID", r.error);
-  for (int minute = 0; minute < 120; minute++, gNow += 60)
+  for (int minute = 0; minute <= 3 * 24 * 60; minute++, gNow += 60)
     njt.live(query("njt", "125", "10"), login(), wrongUser, 0, out, &n, 4);
-  TEST_ASSERT_EQUAL(3, wrongUser.count("getToken"));  // at 0, +20 and +60 minutes
+  TEST_ASSERT_EQUAL(4, wrongUser.count("getToken"));  // once a day: now and the 3 days after
+
+  // Offline or server trouble: retried sooner (20, 40, 80 ... minutes).
+  gNow += 2 * 86400;
+  CredValues other;
+  other.v[0] = "someone";
+  other.v[1] = "pw";
+  MockFetcher down;
+  down.on("getToken", text("Bad Gateway"), 502);
+  for (int minute = 0; minute < 120; minute++, gNow += 60)
+    njt.live(query("njt", "125", "10"), other, down, 0, out, &n, 4);
+  TEST_ASSERT_EQUAL(3, down.count("getToken"));  // at 0, +20 and +60 minutes
 
   // Fixed on the setup page (the user ID instead of the email): tried right away.
   CredValues fixed;

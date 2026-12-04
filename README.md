@@ -168,24 +168,60 @@ GMT/BST in London.
 
 ![Other railroads](docs/round-railroads.png)
 
-\*NJ Transit gives live data only to registered developers. Register for
-free at [developer.njtransit.com](https://developer.njtransit.com/) and
-subscribe to RailData. Then enter your **user ID** (not your email address)
-and password on the setup page; the fields appear only when an NJ Transit
-station is picked. Without them NJ Transit runs on its timetable.
+\*NJ Transit gives live data only to registered developers. Getting an
+account is free, but NJ Transit approves each one by hand.
+
+**Getting an NJ Transit account.** The setup page shows these steps, with
+a button to NJ Transit's registration page, when an NJ Transit station is
+picked:
+1. Register at [developer.njtransit.com](https://developer.njtransit.com/registration/register)
+   on a phone or computer with internet. The tracker's own setup Wi-Fi has
+   none.
+2. Enter your name, email, phone and address, then the code NJ Transit
+   emails you.
+3. Choose a **user ID** and password. The user ID (like `LAIRD`) is what
+   the tracker needs, not your email address.
+4. Select **GTFS-RAIL**, the live train times the tracker uses. RailData,
+   GTFS-BUS and BUSDATA are optional extras. Accept the terms and submit.
+5. Wait for the approval email. Ours took **4½ days** (submitted Sunday
+   morning, approved Thursday evening).
+
+You can enter the user ID and password on the setup page straight away. A
+login NJ Transit refuses (an account not approved yet, or a typo) is
+retried **once a day**, so live times start the day the account is
+approved, without using up NJ Transit's login allowance in the meantime.
 
 **Check login**, under the fields, tries the login right away from the
-tracker and says in words what NJ Transit answered. That covers:
+tracker and says in words what NJ Transit answered:
 * the login works;
-* a wrong password;
+* a wrong password, or an account not approved yet;
 * an email address given instead of the user ID;
 * the day's logins used up.
 
-A successful check gets a token, which the tracker then keeps for live
-data, and proves it with one small request that NJ Transit doesn't limit.
-So a check never wastes one of the day's logins. From a computer:
+A check that gets a new token keeps it for live data and proves it with
+one small request that NJ Transit doesn't limit, so it never wastes a
+login. From a computer,
 `LIVECHECK_njtUser=... LIVECHECK_njtPass=... ./livecheck check njt` runs
-the same code. The MBTA and TfL work without keys; free keys can be added on
+the same code.
+
+**Every NJ Transit API.** `lib/traincore/njt_api.h` covers every read-only
+call of NJ Transit's four developer APIs:
+* **RailData:** departure boards with track and status, train stop lists,
+  station messages, train positions.
+* **Rail GTFS:** the schedule, plus live trip updates, alerts and vehicle
+  positions.
+* **Bus data:** routes, stops, the live departure board at a stop, bus
+  positions.
+* **Bus GTFS:** the bus schedule and live feeds.
+
+Each API has its own token, kept across restarts and renewed only when NJ
+Transit rejects it. To try any call from a computer:
+`./livecheck njt list`, then for example
+`./livecheck njt rail getTrainSchedule19Rec station=PJ line=`. The bus API's
+operator console (dispatching and cancelling trips) is deliberately left
+out.
+
+The MBTA and TfL work without keys; free keys can be added on
 the setup page for higher rate limits.
 
 **How many cities can it support?** There is no fixed limit in the

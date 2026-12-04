@@ -127,6 +127,7 @@ struct MockFetcher : Fetcher {
     headers.push_back(req.headerName ? std::string(req.headerName) + ": " + req.headerValue : "");
     for (auto& r : routes)
       if (strstr(req.url, r.part.c_str())) {
+        if (req.status) *req.status = r.status;
         if (r.status != 200 && !(req.errorBody && r.status > 0)) return r.status;
         MemorySource src(r.body.data(), r.body.size());
         onBody(src, (int)r.body.size());

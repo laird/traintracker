@@ -70,6 +70,8 @@ input,select{width:100%;font:inherit;padding:10px;border:1px solid var(--line);b
 .radio input{width:auto;margin-top:4px}.radio small{display:block;color:var(--muted);font-size:13px}
 button{width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:10px;background:var(--accent);color:#fff}
 button.link{background:none;color:var(--accent);width:auto;padding:4px 0;font-weight:500}
+a.btn{display:inline-block;margin:6px 0 10px;padding:9px 14px;border-radius:10px;background:var(--accent);color:#fff;text-decoration:none;font-weight:600}
+details.hint summary{cursor:pointer;color:var(--accent);font-weight:500}details.hint ol{padding-left:20px;margin:8px 0}details.hint li{margin:4px 0}
 .hint{font-size:13px;color:var(--muted);margin-top:6px}
 .timeline{display:flex;margin-top:14px;border-radius:8px;overflow:hidden;color:#fff;text-align:center;font-size:12px;line-height:1.25}
 .timeline span{padding:6px 2px;flex-basis:0;min-width:54px;overflow:hidden;white-space:nowrap}.timeline b{display:block;font-size:13px}
@@ -141,6 +143,12 @@ function creds(p){const box=$('creds');box.innerHTML='';if(!p)return;
   box.appendChild(l);box.appendChild(i)});
  if(p.creds.some(f=>f.required&&!f.has&&!f.value)){const h=document.createElement('div');h.className='hint';
   h.textContent='Add the '+p.name+' login for live data; without it the timetable is used.';box.appendChild(h)}
+ if(p.signupUrl){const d=document.createElement('details');d.className='hint';d.open=!p.creds.some(f=>f.has||f.value);
+  const sm=document.createElement('summary');sm.textContent='No '+p.name+' account yet? Get one (free)';d.appendChild(sm);
+  const ol=document.createElement('ol');p.signup.split('\n').forEach(t=>{const li=document.createElement('li');li.textContent=t;ol.appendChild(li)});d.appendChild(ol);
+  const a=document.createElement('a');a.href=p.signupUrl;a.target='_blank';a.rel='noopener';a.className='btn';a.textContent='Register at '+p.name+' \u2197';d.appendChild(a);
+  if(!D.online){const w=document.createElement('div');w.textContent='(The tracker\'s setup Wi-Fi has no internet: open the link on your phone\'s own connection.)';d.appendChild(w)}
+  box.insertBefore(d,box.firstChild)}
  if(p.check){const b=document.createElement('button');b.type='button';b.className='link';b.textContent='Check login';
   const out=document.createElement('div');out.className='hint';out.setAttribute('role','status');
   b.onclick=()=>{const fd=new URLSearchParams();fd.append('agency',p.key);box.querySelectorAll('input').forEach(i=>fd.append(i.name,i.value));
@@ -279,7 +287,8 @@ void handleConfig() {
            String(p.needsTimetable() ? timetableValidUntil(p.timetable()) : 0) + ",\"name\":\"" + jsonEscape(p.name()) +
            "\",\"city\":\"" + p.cityKey() +
            "\",\"timetable\":" + (p.timetable() ? "true" : "false") + ",\"check\":" +
-           (p.canCheckLogin() ? "true" : "false") + ",\"search\":\"" +
+           (p.canCheckLogin() ? "true" : "false") + ",\"signupUrl\":\"" + jsonEscape(p.signupUrl() ? p.signupUrl() : "") +
+           "\",\"signup\":\"" + jsonEscape(p.signupSteps() ? p.signupSteps() : "") + "\",\"search\":\"" +
            jsonEscape(p.searchHint() ? p.searchHint() : "") + "\",\"creds\":[";
     // Login/key fields for this provider only; secrets are never sent back.
     const CredField* f;

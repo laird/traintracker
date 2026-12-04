@@ -56,6 +56,7 @@ int DeviceFetcher::fetch(const HttpRequest& req, const Body& onBody) {
   } else {
     code = http.GET();
   }
+  if (req.status) *req.status = code;
   if (code == HTTP_CODE_OK || (req.errorBody && code > 0)) {
     StreamSource src(*http.getStreamPtr(), 10000);
     onBody(src, http.getSize());

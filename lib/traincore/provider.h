@@ -38,6 +38,7 @@ struct HttpRequest {
   const char* headerName = nullptr;  // one optional extra header
   const char* headerValue = nullptr;
   bool errorBody = false;  // also hand over the body of a non-200 reply (it explains the error)
+  int* status = nullptr;   // if set, the fetcher stores the HTTP status here before handing over the body
 };
 
 // Runs HTTP requests: real HTTPS on the device, recorded responses in tests.
@@ -126,6 +127,10 @@ class Provider {
   // a login override both. Returns true if it does; *msg says what happened,
   // in words for the person setting up (e.g. why NJ Transit refused).
   virtual bool canCheckLogin() const { return false; }
+  // Systems whose login people must apply for: where to sign up, and the
+  // steps (one per line), shown on the setup page beside the login fields.
+  virtual const char* signupUrl() const { return nullptr; }
+  virtual const char* signupSteps() const { return nullptr; }
   virtual bool checkLogin(const CredValues& creds, Fetcher& f, char* msg, size_t cap) {
     (void)creds, (void)f;
     if (cap) msg[0] = 0;

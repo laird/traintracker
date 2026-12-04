@@ -9,6 +9,7 @@
 
 #include "../mbta_v3.h"
 #include "../njt.h"
+#include "../njt_api.h"
 #include "providers.h"
 
 namespace {
@@ -152,13 +153,14 @@ const CredField kNjtFields[] = {
 
 class NjTransit : public TimetableRail {
  public:
-  NjTransit() : TimetableRail("njt", "nyc", "NJ Transit") {}
+  NjTransit() : TimetableRail("njt", "nyc", "NJ Transit"), gtfs_(kNjtRailGtfs) {}
   int credFields(const CredField** out) const override {
     *out = kNjtFields;
     return 2;
   }
   bool hasLive(const CredValues& c) const override { return c[0][0] && c[1][0]; }
 
+  // Live trains from NJ Transit's GTFS-realtime feed (njt_api.h does the login).
   LiveResult live(const Query& q, const CredValues& c, Fetcher& f, int64_t notBefore, Departure* out, int* n,
                   int cap) override {
     LiveResult res;
@@ -166,249 +168,68 @@ class NjTransit : public TimetableRail {
       res.error = "no login";
       return res;
     }
-    if (!token_[0]) restore();
-    checkAccount(c);
-    if (!token_[0] && !login(c, f, &res.error)) return res;
-    static char body[300];
-    const char* names[] = {"token"};
-    const char* values[] = {token_};
-    HttpRequest req;
-    snprintf(req.url, sizeof req.url, NJT_HOST NJT_TRIPS_PATH);
-    req.method = "POST";
-    req.contentType = "multipart/form-data; boundary=" NJT_BOUNDARY;
-    req.body = body;
-    req.bodyLen = njtMultipart(body, sizeof body, names, values, 1);
-    res = fetchGtfsRt(f, req, q, notBefore, out, n, cap);
-    // NJ Transit answers an expired or unknown token with HTTP 500 and
-    // {"errorMessage":"Invalid token."}: log in again (when allowed). Anything
-    // else (no connection, a busy server) keeps the token: logins are scarce.
-    if (res.httpStatus == 500 || res.httpStatus == 401 || res.httpStatus == 403) {
-      setToken("");
-      res.error = "token expired";
+    Resolved r = resolve(q);
+    if (!r.ok()) {
+      res.error = "bad station";
+      return res;
     }
+    const char* err = nullptr;
+    res.httpStatus = gtfs_.call("getTripUpdates", nullptr, 0, c, f, [&](ByteSource& body, int length) {
+      GtfsRtResult g = parseGtfsRt(body, length > 0 ? (uint32_t)length : 0, r, notBefore, out, n, cap);
+      res.ok = g.ok;
+      res.error = g.error;
+      res.feedTime = g.feedTimestamp;
+      res.seen = g.tripsSeen;
+      return g.ok;
+    }, &err);
+    if (!res.ok && err) res.error = err;
+    else if (!res.ok && !res.error) res.error = "HTTP error";
     return res;
   }
 
-  void forget() override {
-    token_[0] = 0;
-    restored_ = false;
-    account_ = 0;
-    numLogins_ = 0;
-    fails_ = 0;
-  }
-
+  void forget() override { gtfs_.forget(); }
   bool canCheckLogin() const override { return true; }
 
-  // "Check login" on the setup page. Uses the token the tracker already holds
-  // for this login, or gets one (counts toward the daily logins, but the
-  // token is kept and used for live data, so nothing is wasted). Either way
-  // it then proves the token with one small data request (getAlerts, which
-  // NJ Transit doesn't rate limit).
+  // Getting an account: free, but NJ Transit approves each one by hand.
+  const char* signupUrl() const override { return "https://developer.njtransit.com/registration/register"; }
+  const char* signupSteps() const override {
+    return "Register (free) on NJ Transit's developer site, on a phone or computer with internet.\n"
+           "Enter your name, email, phone and address, then the code NJ Transit emails you.\n"
+           "Choose a user ID and password. The user ID (like LAIRD) is what goes here, not your email.\n"
+           "Select GTFS-RAIL (the live train times the tracker uses), accept the terms and submit.\n"
+           "Wait for the approval email: it took us 4 days. You can enter the user ID and password here "
+           "now: until NJ Transit approves the account the tracker tries once a day, and live times start "
+           "the day it does.";
+  }
+
+  // "Check login" on the setup page: logs in now if there's no token (even
+  // if a refused login is waiting for its once-a-day retry), keeps the token
+  // for live data, and proves it with getAlerts, which isn't rate limited.
   bool checkLogin(const CredValues& c, Fetcher& f, char* msg, size_t cap) override {
-    if (!hasLive(c)) {
-      snprintf(msg, cap, "Enter your NJ Transit user ID and password.");
+    const char* err = nullptr;
+    bool held = hasLive(c) && gtfs_.storedToken(c);
+    if (!gtfs_.ensureToken(c, f, &err, true)) {
+      snprintf(msg, cap, "%s", njtLoginMessage(err));
       return false;
     }
-    if (!token_[0]) restore();
-    checkAccount(c);
-    bool fresh = false;
-    if (!token_[0]) {
-      const char* err = nullptr;
-      if (!login(c, f, &err)) {
-        snprintf(msg, cap, "%s", loginMessage(err));
-        return false;
-      }
-      fresh = true;
-    }
-    int status = tryToken(f);
-    if (status == 200) {
-      snprintf(msg, cap, "%s Live NJ Transit data is on. (Tokens last 24 hours; the tracker renews them by itself.)",
-               fresh ? "NJ Transit accepted the login and issued a token, and the token works."
-                     : "Logged in: the tracker's token from NJ Transit works.");
-      return true;
-    }
-    if (status == 500 || status == 401 || status == 403) {
-      setToken("");  // expired: the next check or live fetch logs in again
-      snprintf(msg, cap, "The saved token has expired. Check again to log in afresh.");
-    } else {
-      snprintf(msg, cap, "Couldn't reach NJ Transit (%s). Try again in a minute.",
-               status < 0 ? "no connection" : "server error");
-    }
-    return false;
-  }
-
-  // NJ Transit allows 10 token requests a day per account (shared with its
-  // isValidToken call). The tracker uses at most this many in any 24 hours,
-  // leaving the rest for the account holder.
-  static const int kMaxLoginsPerDay = 6;
-
- private:
-  // Exchange the login for a token, within the limits: at most
-  // kMaxLoginsPerDay in any 24 hours, at least 10 minutes apart, and after
-  // failed logins 20, 40, 80 ... minutes apart (up to 6 hours). The token and
-  // the login history are kept across restarts (ProviderStore), so restarts,
-  // updates and power cuts don't use up logins.
-  bool login(const CredValues& c, Fetcher& f, const char** error) {
-    time_t now = providerNow();
-    int recent = 0;
-    for (int i = 0; i < numLogins_; i++) recent += now - logins_[i] < 86400;
-    if (recent >= kMaxLoginsPerDay) {
-      *error = "login limit";
-      return false;
-    }
-    time_t wait = 600;
-    for (int i = 0; i < fails_ && wait < 6 * 3600; i++) wait *= 2;
-    if (wait > 6 * 3600) wait = 6 * 3600;
-    if (numLogins_ && now - logins_[numLogins_ - 1] < wait) {
-      *error = "login wait";
-      return false;
-    }
-    recordLogin(now ? now : 1);
-    static char body[400];
-    const char* names[] = {"username", "password"};
-    const char* values[] = {c[0], c[1]};
-    HttpRequest req;
-    snprintf(req.url, sizeof req.url, NJT_HOST NJT_TOKEN_PATH);
-    req.method = "POST";
-    req.contentType = "multipart/form-data; boundary=" NJT_BOUNDARY;
-    req.body = body;
-    req.bodyLen = njtMultipart(body, sizeof body, names, values, 2);
-    req.errorBody = true;  // NJ Transit explains a refusal in the body, whatever the status
-    if (!req.bodyLen) {
-      *error = "login too long";
-      return false;
-    }
-    bool ok = false;
-    char token[sizeof token_] = "";
-    int status = f.fetch(req, [&](ByteSource& src, int) {
-      static char reply[512];
-      if (!readBody(src, reply, sizeof reply)) {
-        *error = "bad reply";
-        return false;
-      }
-      ok = parseNjtToken(reply, token, sizeof token, error);
-      return ok;
-    });
-    if (status < 0 && !*error) *error = "offline";
-    else if (status != 200 && !*error) *error = "login HTTP error";
-    fails_ = ok ? 0 : fails_ + 1;
-    // NJ Transit's own daily count is used up (10 a day, reset at midnight):
-    // wait the longest (6 hours) rather than keep asking.
-    if (*error && !strcmp(*error, "daily limit")) fails_ = 6;
-    saveHistory();
-    if (ok) setToken(token);
-    return ok;
-  }
-
-  // A different user ID or password (fixed on the setup page): start afresh,
-  // without waiting out the old login's failures. Kept as a hash, not the login.
-  void checkAccount(const CredValues& c) {
-    uint32_t h = 2166136261u;
-    for (int k = 0; k < 2; k++)
-      for (const char* p = c[k]; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
-    if (h == account_) return;
-    bool known = account_ != 0;
-    account_ = h;
-    char stored[12] = "", now[12];
-    snprintf(now, sizeof now, "%08lx", (unsigned long)h);
-    ProviderStore* s = providerStore();
-    if (s) s->get("njtAccount", stored, sizeof stored);
-    if (!strcmp(stored, now) || (!known && !s)) return;
-    if (s && !stored[0] && !known) {  // first run with a store: just remember it
-      s->put("njtAccount", now);
-      return;
-    }
-    setToken("");
-    fails_ = 0;
-    if (s) s->put("njtAccount", now);
-    saveHistory();
-  }
-
-  // A data request with the token: 200 if it works.
-  int tryToken(Fetcher& f) {
-    static char body[300];
-    const char* names[] = {"token"};
-    const char* values[] = {token_};
-    HttpRequest req;
-    snprintf(req.url, sizeof req.url, NJT_HOST NJT_ALERTS_PATH);
-    req.method = "POST";
-    req.contentType = "multipart/form-data; boundary=" NJT_BOUNDARY;
-    req.body = body;
-    req.bodyLen = njtMultipart(body, sizeof body, names, values, 1);
-    return f.fetch(req, [](ByteSource& src, int) {
+    int status = gtfs_.call("getAlerts", nullptr, 0, c, f, [](ByteSource& src, int) {
       while (src.read() >= 0) {
       }
       return true;
-    });
-  }
-
-  static const char* loginMessage(const char* err) {
-    if (!err) return "NJ Transit didn't accept the login.";
-    if (!strcmp(err, "login refused")) return "NJ Transit refused the user ID or password.";
-    if (!strcmp(err, "unknown user ID"))
-      return "NJ Transit doesn't know that user ID. Use your developer user ID (like LAIRD), not your email address.";
-    if (!strcmp(err, "daily limit"))
-      return "NJ Transit's 10 logins for today are used up (they reset at midnight). The tracker will log in tomorrow.";
-    if (!strcmp(err, "login limit"))
-      return "The tracker has used its 6 logins for the last 24 hours, leaving NJ Transit's other 4 for you. Try later.";
-    if (!strcmp(err, "login wait")) return "A login just failed. The tracker waits a little before trying again.";
-    if (!strcmp(err, "offline")) return "Couldn't reach NJ Transit: is the tracker online?";
-    if (!strcmp(err, "login missing")) return "Enter your NJ Transit user ID and password.";
-    return "NJ Transit didn't accept the login (an unexpected reply).";
-  }
-
-  void setToken(const char* t) {
-    snprintf(token_, sizeof token_, "%s", t);
-    if (ProviderStore* s = providerStore()) s->put("njtToken", t);
-  }
-
-  // After a restart: the token and login history from flash.
-  void restore() {
-    if (restored_) return;
-    restored_ = true;
-    ProviderStore* s = providerStore();
-    if (!s) return;
-    s->get("njtToken", token_, sizeof token_);
-    char h[120] = "";
-    if (!s->get("njtLogins", h, sizeof h)) return;
-    // "fails t1 t2 ...": consecutive failures, then recent login times.
-    const char* p = h;
-    char* end;
-    fails_ = (int)strtol(p, &end, 10);
-    p = end;
-    numLogins_ = 0;
-    while (numLogins_ < kMaxLoginsPerDay) {
-      long long t = strtoll(p, &end, 10);
-      if (end == p) break;
-      logins_[numLogins_++] = (time_t)t;
-      p = end;
+    }, &err);
+    if (status == 200) {
+      snprintf(msg, cap, "%s Live NJ Transit data is on. (Tokens last 24 hours; the tracker renews them by itself.)",
+               held ? "Logged in: the tracker's token from NJ Transit works."
+                    : "NJ Transit accepted the login and issued a token, and the token works.");
+      return true;
     }
+    if (err && !strcmp(err, "token expired")) snprintf(msg, cap, "The saved token had expired. Check again to log in afresh.");
+    else snprintf(msg, cap, "Couldn't reach NJ Transit (%s). Try again in a minute.", status < 0 ? "no connection" : "server error");
+    return false;
   }
 
-  void recordLogin(time_t t) {
-    if (numLogins_ == kMaxLoginsPerDay) {
-      memmove(logins_, logins_ + 1, sizeof logins_[0] * (kMaxLoginsPerDay - 1));
-      numLogins_--;
-    }
-    logins_[numLogins_++] = t;
-  }
-
-  void saveHistory() {
-    ProviderStore* s = providerStore();
-    if (!s) return;
-    char h[120];
-    int n = snprintf(h, sizeof h, "%d", fails_);
-    for (int i = 0; i < numLogins_ && n < (int)sizeof h; i++)
-      n += snprintf(h + n, sizeof h - n, " %lld", (long long)logins_[i]);
-    s->put("njtLogins", h);
-  }
-
-  char token_[160] = "";
-  bool restored_ = false;
-  time_t logins_[kMaxLoginsPerDay] = {};
-  int numLogins_ = 0;
-  int fails_ = 0;  // failed logins in a row
-  uint32_t account_ = 0;  // hash of the login in use
+ private:
+  NjtSession gtfs_;
 };
 
 // MBTA: optional free API key (lifts the 20 requests/minute keyless limit).
