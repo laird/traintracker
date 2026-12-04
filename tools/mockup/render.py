@@ -276,7 +276,7 @@ def info(lines):
     return img
 
 
-def alert(late=0, sched="", now="", bus=False, dep="", dest="", city="us"):
+def alert(late=0, sched="", now="", bus=False, dep="", dest="", city="us", cancelled="", reason=""):
     """drawAlert() in src/display.cpp: alternates with the board while a train is late."""
     use_city(city)
     img = Image.new("RGB", (W, H), rgb565(YELLOW))
@@ -287,14 +287,26 @@ def alert(late=0, sched="", now="", bus=False, dep="", dest="", city="us"):
         PACK[1].draw(img, "!", 80, y0 + 34, rgb565(YELLOW))
     else:
         FONTS.draw(img, "!", 80, y0 + 34, 4, rgb565(YELLOW), "MC")
-    if bus:
+    if cancelled:
+        big, word, detail = "Cancelled", f"the {cancelled}", reason
+    elif bus:
         big, word, detail = "Bus", "replaces train", f"the {dep} to {dest}"
     else:
         big, word, detail = f"{late} min", "delay", f"{sched} now {now}"
     if PACK:
-        for text, y, f in ((big, y0 + 66, 1), (word, y0 + 92, 1 if PACK[1].width(word) < 120 else 0),
-                           (detail, y0 + 118, 0)):
+        for text, y, f in ((big, y0 + 66, 1), (word, y0 + 92, 1 if PACK[1].width(word) < 120 else 0)):
             PACK[f].draw(img, text, 80, y, (0, 0, 0))
+        y = y0 + 118  # drawAlert(): the detail on one line, or two if too wide
+        if PACK[0].width(detail) <= width_for(y, 14):
+            PACK[0].draw(img, detail, 80, y, (0, 0, 0))
+        else:
+            mid = len(detail) / 2
+            sp = min((i for i, ch in enumerate(detail) if ch == " "), key=lambda i: abs(i - mid), default=None)
+            if sp is None:
+                PACK[0].draw(img, detail, 80, y, (0, 0, 0))
+            else:
+                PACK[0].draw(img, detail[:sp], 80, y - 6, (0, 0, 0))
+                PACK[0].draw(img, detail[sp + 1:], 80, y + 10, (0, 0, 0))
     else:
         draw_fit(img, big, 80, y0 + 66, 4, width_for(y0 + 66, 22), (0, 0, 0))
         draw_fit(img, word, 80, y0 + 92, 4, width_for(y0 + 92, 22), (0, 0, 0))
@@ -415,7 +427,10 @@ def main(out_dir, logo_png=None):
         (alert(late=5, sched="9:22", now="9:27"), "...alternates with\nthe alert (2.5 seconds)"),
         (board(9, "9:13", "9:22", "Grand Central", line=HUDSON, bus=True), "Bus instead\nof the train..."),
         (alert(bus=True, dep="9:22", dest="GCT"), "...and its alert"),
-    ], out_dir / "round-delays.png")
+        (board(57, "7:13", "8:10", "Trenton", stop="Princeton Jct.", arr="8:27", line=0xDD3439),
+         "NJ Transit cancelled the 7:40:\nthe board shows the 8:10..."),
+        (alert(cancelled="7:40", reason="equipment availability"), "...and says why"),
+    ], out_dir / "round-delays.png", cols=3)
     sheet([
         (board(12, "7:41", "7:53", "Penn Station", line=0x00985F, zone="EDT", stop="Woodmere", arr="8:31"), "LIRR, Woodmere\n(summer: EDT)"),
         (board(18, "8:02", "8:20", "South Station", line=0x80276C, stop="Needham Center", arr="8:57"), "MBTA, Needham Center"),

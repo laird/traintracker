@@ -43,3 +43,17 @@ struct GtfsRtResult {
 // merged into `out` (sorted, at most `cap`); *n is updated.
 GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const Resolved& q, int64_t notBefore,
                          Departure* out, int* n, int cap);
+
+// Service alerts (FeedEntity.alert), one at a time. Texts are the first
+// translation (NJ Transit has one, in English), cut to fit.
+struct GtfsAlert {
+  int64_t start = 0, end = 0;  // first active period (0 = open)
+  char routes[4][24] = {};     // informed_entity route_ids
+  int numRoutes = 0;
+  int effect = 0;              // Alert.Effect (1 = NO_SERVICE), 0 if not given
+  char header[320] = "";
+  char description[320] = "";
+};
+// Calls onAlert for each alert in the feed; false (and *error) if the feed is broken.
+bool parseGtfsRtAlerts(ByteSource& src, uint32_t length, void (*onAlert)(const GtfsAlert&, void*), void* ctx,
+                       const char** error);

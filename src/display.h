@@ -21,6 +21,9 @@ struct BoardView {
   const char* emptyDetail = "None in the timetable";  // shown when there's no train
   const NetData* net = nullptr;  // railroads: for full destination names
   bool alert = false;  // show the delay alert instead of the board (see boardHasAlert)
+  // A cancelled train you might have taken (it's no longer in `trains`), and why.
+  const Departure* cancelled = nullptr;
+  const char* cancelReason = "";
 };
 
 void displayBegin();

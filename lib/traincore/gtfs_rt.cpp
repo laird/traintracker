@@ -385,3 +385,101 @@ GtfsRtResult parseGtfsRt(ByteSource& src, uint32_t length, const Resolved& q, in
   if (!r.error && !res.feedTimestamp) res.error = "no header";
   return res;
 }
+
+namespace {
+// TranslatedString { repeated Translation translation = 1 { text = 1; language = 2; } }: the first text.
+bool parseTranslated(Reader& r, uint32_t end, char* out, size_t cap) {
+  uint32_t f, w, sub;
+  while (r.key(end, &f, &w)) {
+    bool ok;
+    if (f == 1 && w == kWireLen && !out[0]) {
+      ok = r.length(end, &sub);
+      uint32_t tf, tw;
+      while (ok && r.key(sub, &tf, &tw)) {
+        ok = tf == 1 && tw == kWireLen ? r.string(sub, out, cap) : r.skip(tw, sub);
+      }
+    } else {
+      ok = r.skip(w, end);
+    }
+    if (!ok) return false;
+  }
+  return !r.error;
+}
+
+// Alert { active_period = 1 { start = 1; end = 2; }, informed_entity = 5 { route_id = 2; },
+//         effect = 7, header_text = 10, description_text = 11 }
+bool parseAlert(Reader& r, uint32_t end, GtfsAlert* a) {
+  uint32_t f, w, sub;
+  bool havePeriod = false;
+  while (r.key(end, &f, &w)) {
+    bool ok = true;
+    if (f == 1 && w == kWireLen) {
+      ok = r.length(end, &sub);
+      uint32_t pf, pw;
+      uint64_t v;
+      while (ok && r.key(sub, &pf, &pw)) {
+        if ((pf == 1 || pf == 2) && pw == kWireVarint) {
+          ok = r.varint(&v);
+          if (ok && !havePeriod) (pf == 1 ? a->start : a->end) = (int64_t)v;
+        } else {
+          ok = r.skip(pw, sub);
+        }
+      }
+      havePeriod = true;
+    } else if (f == 5 && w == kWireLen) {
+      ok = r.length(end, &sub);
+      uint32_t ef, ew;
+      while (ok && r.key(sub, &ef, &ew)) {
+        if (ef == 2 && ew == kWireLen && a->numRoutes < 4) ok = r.string(sub, a->routes[a->numRoutes++], sizeof a->routes[0]);
+        else ok = r.skip(ew, sub);
+      }
+    } else if (f == 7 && w == kWireVarint) {
+      uint64_t v;
+      ok = r.varint(&v);
+      a->effect = (int)v;
+    } else if ((f == 10 || f == 11) && w == kWireLen) {
+      ok = r.length(end, &sub) && parseTranslated(r, sub, f == 10 ? a->header : a->description,
+                                                   f == 10 ? sizeof a->header : sizeof a->description);
+    } else {
+      ok = r.skip(w, end);
+    }
+    if (!ok) return false;
+  }
+  return !r.error;
+}
+}  // namespace
+
+bool parseGtfsRtAlerts(ByteSource& src, uint32_t length, void (*onAlert)(const GtfsAlert&, void*), void* ctx,
+                       const char** error) {
+  Reader r(src);
+  const uint32_t end = length ? length : kUnbounded;
+  static GtfsAlert a;
+  uint32_t f, w, sub;
+  bool header = false;
+  while (r.key(end, &f, &w)) {
+    if (f == kFeedHeader && w == kWireLen) {
+      header = true;
+      if (!r.skip(w, end)) break;
+    } else if (f == kFeedEntity && w == kWireLen) {
+      if (!r.length(end, &sub)) break;
+      uint32_t ef, ew, aEnd;
+      while (r.key(sub, &ef, &ew)) {
+        if (ef == 5 && ew == kWireLen) {
+          if (!r.length(sub, &aEnd)) break;
+          a = GtfsAlert();
+          if (!parseAlert(r, aEnd, &a)) break;
+          onAlert(a, ctx);
+        } else if (!r.skip(ew, sub)) {
+          break;
+        }
+      }
+    } else if (!r.skip(w, end)) {
+      break;
+    }
+    if (r.error) break;
+  }
+  if (!r.error && length && r.pos != length) r.fail("short body");
+  if (!r.error && !header) r.fail("no header");
+  *error = r.error;
+  return !r.error;
+}

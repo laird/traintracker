@@ -3,6 +3,7 @@
 
 #include "../helpers/helpers.h"
 #include "../helpers/provider_checks.h"
+#include "cancellations.h"
 #include "njt.h"
 #include "settings.h"
 
@@ -105,6 +106,125 @@ void test_njt_recorded_feed() {
   n = run("105", "", false, out, 16);
   TEST_ASSERT_GREATER_THAN(10, n);
   for (int i = 0; i < n; i++) TEST_ASSERT_TRUE_MESSAGE(out[i].line >= 0, out[i].trip);
+}
+
+// NJ Transit's real alerts feed (Dec 3 2026, ~9:15 pm): three cancellations,
+// each worded differently, placed on the timetable.
+static std::vector<Cancellation> recordedCancellations() {
+  std::vector<uint8_t> pb = readFile("test/data/njt_alerts.pb");
+  struct Ctx {
+    std::vector<Cancellation> list;
+    int alerts = 0;
+  } ctx;
+  MemorySource src(pb.data(), pb.size());
+  const char* err = nullptr;
+  bool ok = parseGtfsRtAlerts(src, pb.size(), [](const GtfsAlert& a, void* p) {
+    Ctx& c = *(Ctx*)p;
+    c.alerts++;
+    Cancellation x;
+    if (parseCancellation(a, *agencyByKey("njt"), &x)) c.list.push_back(x);
+  }, &ctx, &err);
+  TEST_ASSERT_TRUE_MESSAGE(ok, err ? err : "");
+  TEST_ASSERT_EQUAL(3, ctx.alerts);
+  return ctx.list;
+}
+
+static std::string clock(int64_t t) {
+  time_t tt = (time_t)t;
+  char b[32];
+  strftime(b, sizeof b, "%Y-%m-%d %H:%M", localtime(&tt));
+  return b;
+}
+
+// The live update also brings NJ Transit's alerts (every 2 minutes, with the
+// same token), so the screen can drop cancelled trains.
+void test_njt_live_brings_cancellations() {
+  Provider& njt = *providerByKey("njt");
+  njt.forget();
+  gNow = 1796343000;  // 2026-12-03 19:10 EST
+  MockFetcher f;
+  f.on("getToken", text(R"({"Authenticated":"True","UserToken":"tok-9"})"));
+  f.on("getTripUpdates", readFile("test/data/njt.pb"));
+  f.on("getAlerts", readFile("test/data/njt_alerts.pb"));
+  Departure out[8];
+  int n = 0;
+  CredValues c;
+  c.v[0] = "alerts";
+  c.v[1] = "pw";
+  TEST_ASSERT_TRUE(njt.live(query("njt", "125", "10", false), c, f, 0, out, &n, 8).ok);
+  const Cancellation* list;
+  TEST_ASSERT_EQUAL(3, njt.cancellations(&list));
+  TEST_ASSERT_EQUAL_STRING("3961", list[1].train);
+  // A minute later: alerts aren't fetched again yet; two minutes: they are.
+  gNow += 60;
+  njt.live(query("njt", "125", "10", false), c, f, 0, out, &n, 8);
+  TEST_ASSERT_EQUAL(1, f.count("getAlerts"));
+  gNow += 61;
+  njt.live(query("njt", "125", "10", false), c, f, 0, out, &n, 8);
+  TEST_ASSERT_EQUAL(2, f.count("getAlerts"));
+  // A broken alerts reply keeps the last good list.
+  MockFetcher g;
+  g.on("getTripUpdates", readFile("test/data/njt.pb"));
+  g.on("getAlerts", text("<html>oops</html>"));
+  gNow += 121;
+  njt.live(query("njt", "125", "10", false), c, g, 0, out, &n, 8);
+  TEST_ASSERT_EQUAL(3, njt.cancellations(&list));
+  njt.forget();
+}
+
+void test_njt_cancellations_from_alerts() {
+  const NetData& net = *agencyByKey("njt");
+  std::vector<Cancellation> c = recordedCancellations();
+  TEST_ASSERT_EQUAL(3, (int)c.size());
+  // "ACRL train #4641, the 9:01 PM from Philadelphia scheduled to arrive in Atlantic City at 10:36 PM ..."
+  TEST_ASSERT_EQUAL_STRING("4641", c[0].train);
+  TEST_ASSERT_EQUAL_STRING("Atlantic City", net.stations[c[0].term].name);
+  TEST_ASSERT_EQUAL_STRING("2026-12-03 22:36", clock(c[0].termArr).c_str());
+  TEST_ASSERT_EQUAL_STRING("Atlantic City Rail", net.lines[c[0].line].name);
+  TEST_ASSERT_EQUAL_STRING("signal issue", c[0].reason);  // "... due to a signal issue on the Conrail Delair bridge"
+  // "NEC train #3961, the 6:37 PM departure from Penn Station New York, scheduled to arrive in Trenton at 7:58 PM ..."
+  TEST_ASSERT_EQUAL_STRING("3961", c[1].train);
+  TEST_ASSERT_EQUAL_STRING("Trenton Transit Center", net.stations[c[1].term].name);
+  TEST_ASSERT_EQUAL_STRING("2026-12-03 19:58", clock(c[1].termArr).c_str());
+  TEST_ASSERT_EQUAL_STRING("Northeast Corridor", net.lines[c[1].line].name);
+  TEST_ASSERT_EQUAL_STRING("equipment availability", c[1].reason);
+  // "Update :ACRL train #4634, the 8:34 PM arrival to Philadelphia 30th  St is cancelled due to signal issues ."
+  TEST_ASSERT_EQUAL_STRING("4634", c[2].train);
+  TEST_ASSERT_EQUAL_STRING("30th St. Phl.", net.stations[c[2].term].name);
+  TEST_ASSERT_EQUAL_STRING("2026-12-03 20:34", clock(c[2].termArr).c_str());
+  TEST_ASSERT_EQUAL_STRING("signal issues", c[2].reason);
+
+  // At Princeton Jct. that evening, the timetable's train to Trenton arriving
+  // 7:58 PM is train 3961: it's recognized, and the others aren't.
+  Departure out[12];
+  int n = 0;
+  int64_t sixPm = 1796338800;  // 2026-12-03 18:00 EST
+  addScheduled(resolve(query("njt", "125", "10", false)), (time_t)sixPm, out, &n, 12);
+  int cancelled = 0;
+  for (int i = 0; i < n; i++) {
+    const Cancellation* x = findCancellation(out[i], c.data(), (int)c.size());
+    if (x) {
+      cancelled++;
+      TEST_ASSERT_EQUAL_STRING("3961", x->train);
+      TEST_ASSERT_TRUE(llabs(out[i].arr - x->termArr) <= 60);  // timetable 7:57, alert "7:58 PM"
+    }
+  }
+  TEST_ASSERT_EQUAL(1, cancelled);
+
+  // Worded another way: just where and when it starts. The timetable at New
+  // York Penn gives the rest of the trip, so it's still recognized.
+  GtfsAlert a;
+  a.start = 1796340849;
+  snprintf(a.routes[0], sizeof a.routes[0], "10");
+  a.numRoutes = 1;
+  snprintf(a.header, sizeof a.header, "NEC train #3961, the 6:37 PM departure from New York Penn Station, is canceled.");
+  Cancellation y;
+  TEST_ASSERT_TRUE(parseCancellation(a, net, &y));
+  TEST_ASSERT_EQUAL(c[1].term, y.term);
+  TEST_ASSERT_TRUE(llabs(c[1].termArr - y.termArr) <= 60);  // from the timetable: 7:57
+  // Not cancellations: an alert about delays, and one about a replacement train.
+  snprintf(a.header, sizeof a.header, "NEC trains are subject to 15 minute delays due to signal problems.");
+  TEST_ASSERT_FALSE(parseCancellation(a, net, &y));
 }
 
 // NJ Transit renumbered its routes in Dec 2026 (the Northeast Corridor went
@@ -335,7 +455,7 @@ void test_njt_check_login() {
   TEST_ASSERT_TRUE(njt.checkLogin(login(), f, msg, sizeof msg));
   TEST_ASSERT_NOT_NULL(strstr(msg, "token from NJ Transit works"));
   TEST_ASSERT_EQUAL(1, f.count("getToken"));
-  TEST_ASSERT_EQUAL(2, f.count("getAlerts"));
+  TEST_ASSERT_EQUAL(3, f.count("getAlerts"));  // two checks, and the live update's alerts
 
   // The token has expired: said so, and dropped.
   MockFetcher expired;
@@ -414,6 +534,8 @@ int main() {
   RUN_TEST(test_njt_feed);
   RUN_TEST(test_njt_recorded_feed);
   RUN_TEST(test_njt_renumbered_route);
+  RUN_TEST(test_njt_cancellations_from_alerts);
+  RUN_TEST(test_njt_live_brings_cancellations);
   RUN_TEST(test_njt_credentials);
   RUN_TEST(test_njt_token_lifecycle);
   RUN_TEST(test_njt_daily_login_limit);

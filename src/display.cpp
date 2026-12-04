@@ -679,16 +679,22 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
 //   /!\   5 min   delay   9:22 now 9:27
 void drawAlert(const BoardView& v) {
   TFT_eSPI& d = g();
-  const Departure& t = v.trains[0];
+  const Departure& t = v.count ? v.trains[0] : *v.cancelled;
   const int W = d.width(), H = d.height(), cx = W / 2, y0 = (H - 135) / 2;
   d.fillScreen(kYellow);
   // Warning sign: black triangle, yellow "!".
   d.fillTriangle(cx, y0 + 6, cx - 24, y0 + 47, cx + 24, y0 + 47, TFT_BLACK);
   drawCityText("!", kFontText, 4, cx, y0 + 34, kYellow, TFT_BLACK);
 
-  char big[16], word[24], detail[48], sched[16], now[16];
+  char big[16], word[24], detail[64], sched[16], now[16];
   fmtClock((time_t)t.dep, now, sizeof now, false);
-  if (t.bus()) {
+  if (v.cancelled) {  // cancellations come first: the train you'd catch isn't coming
+    char when[16];
+    fmtClock((time_t)v.cancelled->dep, when, sizeof when, false);
+    snprintf(big, sizeof big, "Cancelled");
+    snprintf(word, sizeof word, "the %s", when);
+    snprintf(detail, sizeof detail, "%s", v.cancelReason[0] ? v.cancelReason : destName(*v.cancelled));
+  } else if (t.bus()) {
     snprintf(big, sizeof big, "Bus");
     snprintf(word, sizeof word, "replaces train");
     snprintf(detail, sizeof detail, "the %s to %s", now, destName(t));
@@ -704,7 +710,20 @@ void drawAlert(const BoardView& v) {
     drawCityText(big, kFontText, 4, cx, y0 + 66, TFT_BLACK, kYellow);
     FontRole wr = cityTextWidth(word, kFontText, 4) < widthFor(y0 + 92, 22) ? kFontText : kFontRim;
     drawCityText(word, wr, 4, cx, y0 + 92, TFT_BLACK, kYellow);
-    drawCityText(detail, kFontRim, 2, cx, y0 + 118, TFT_BLACK, kYellow);
+    // The detail (a reason like "equipment availability") in one line, or
+    // two if it's too wide for the bottom of the screen.
+    int y = y0 + 118;
+    if (cityTextWidth(detail, kFontRim, 2) <= widthFor(y, 14)) {
+      drawCityText(detail, kFontRim, 2, cx, y, TFT_BLACK, kYellow);
+    } else {
+      char* mid = detail + strlen(detail) / 2;
+      char* sp = nullptr;
+      for (char* p = detail; *p; p++)
+        if (*p == ' ' && (!sp || abs((int)(p - mid)) < abs((int)(sp - mid)))) sp = p;
+      if (sp) *sp = 0;
+      drawCityText(detail, kFontRim, 2, cx, y - 6, TFT_BLACK, kYellow);
+      if (sp) drawCityText(sp + 1, kFontRim, 2, cx, y + 10, TFT_BLACK, kYellow);
+    }
     return;
   }
   drawFit(big, cx, y0 + 66, 4, widthFor(y0 + 66, 22));
@@ -714,7 +733,9 @@ void drawAlert(const BoardView& v) {
 
 }  // namespace
 
-bool boardHasAlert(const BoardView& v) { return v.count > 0 && disrupted(v.trains[0], v.settings->timing); }
+bool boardHasAlert(const BoardView& v) {
+  return v.cancelled || (v.count > 0 && disrupted(v.trains[0], v.settings->timing));
+}
 
 void displaySetClock24(bool on) { gClock24 = on; }
 
@@ -821,6 +842,11 @@ void displayBoard(const BoardView& v) {
   resetMarquees();
   gEdgeInset = 0;
   if (v.count == 0) {
+    if (v.alert && v.cancelled) {  // the only train left was cancelled: say so, in turn
+      drawAlert(v);
+      present();
+      return;
+    }
     displayMessage("No trains", v.emptyDetail);
     return;
   }
@@ -828,7 +854,7 @@ void displayBoard(const BoardView& v) {
   int whole = (int)((v.trains[0].dep - v.now) / 60);
   Rgb bg = urgencyColor(whole, v.settings->timing);
   uint16_t bg565 = toRgb565(bg), fg565 = toRgb565(textColorFor(bg));
-  if (v.alert && boardHasAlert(v)) drawAlert(v);
+  if (v.alert && boardHasAlert(v)) drawAlert(v);  // (also for a cancellation when no train is left)
   else if (kRound) drawRoundBoard(v, bg565, fg565, whole);
   else drawRectBoard(v, bg565, fg565, whole);
   present();

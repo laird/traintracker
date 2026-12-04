@@ -20,6 +20,8 @@
 #include "gtfs_rt.h"  // ByteSource
 #include "netdata.h"
 
+struct Cancellation;  // cancellations.h
+
 struct City {
   const char* key;   // "nyc"
   const char* name;  // "New York"
@@ -140,6 +142,12 @@ class Provider {
   }
   // Help beside the login: one item per line, "text|https://link" or plain "text".
   virtual const char* loginHelp() const { return nullptr; }
+  // Trains the railroad has cancelled, from its service alerts (fetched with
+  // the live data). The screen drops them, including ones only the timetable knows.
+  virtual int cancellations(const Cancellation** out) const {
+    *out = nullptr;
+    return 0;
+  }
   virtual bool checkLogin(const CredValues& creds, Fetcher& f, char* msg, size_t cap) {
     (void)creds, (void)f;
     if (cap) msg[0] = 0;

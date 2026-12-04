@@ -14,6 +14,7 @@
 #include <time.h>
 
 #include "config.h"
+#include "cancellations.h"
 #include "display.h"
 #include "fontpack.h"
 #include "feed.h"
@@ -175,19 +176,46 @@ void drawRunningScreen() {
 
   // Live trains first; the timetable only fills in past the live feed's
   // horizon, so canceled trains (absent from the feed) are not resurrected.
-  Departure trains[3];
+  // A few more than shown, so cancelled ones (from the railroad's alerts) can
+  // be dropped.
+  Departure trains[8];
   int count = 0;
   time_t cutoff = now + gSettings.timing.tooLate * 60;
   bool liveFresh = gLive.count > 0 && now - gLive.fetchedAt <= LIVE_MAX_AGE_S;
   time_t schedFrom = cutoff;
   if (liveFresh) {
     for (int i = 0; i < gLive.count; i++)
-      if (gLive.trains[i].dep >= cutoff) insertSorted(trains, &count, 3, gLive.trains[i]);
+      if (gLive.trains[i].dep >= cutoff) insertSorted(trains, &count, 8, gLive.trains[i]);
     time_t horizon = (time_t)gLive.trains[gLive.count - 1].dep + 60;
     if (horizon > schedFrom) schedFrom = horizon;
   }
   ScheduleInfo si;
-  if (gQuery.ok()) si = addScheduled(gQuery, schedFrom, trains, &count, 3);
+  if (gQuery.ok()) si = addScheduled(gQuery, schedFrom, trains, &count, 8);
+
+  // Drop trains the railroad's alerts say are cancelled; remember the first
+  // (if within 2 hours) to say so on screen.
+  static Departure cancelled;
+  static char reason[48];
+  bool haveCancelled = false;
+  const Cancellation* list;
+  int numCancelled = gProvider ? gProvider->cancellations(&list) : 0;
+  if (numCancelled) {
+    int kept = 0;
+    for (int i = 0; i < count; i++) {
+      const Cancellation* c = findCancellation(trains[i], list, numCancelled);
+      if (c && (!c->until || c->until > now)) {
+        if (!haveCancelled && trains[i].dep - now < 2 * 3600) {
+          cancelled = trains[i];
+          snprintf(reason, sizeof reason, "%s", c->reason);
+          haveCancelled = true;
+        }
+        continue;
+      }
+      trains[kept++] = trains[i];
+    }
+    count = kept;
+  }
+  if (count > 3) count = 3;
 
   BoardView v;
   v.trains = trains;
@@ -202,6 +230,10 @@ void drawRunningScreen() {
   v.net = gQuery.ok() ? gQuery.net : nullptr;
   v.trackWord = gProvider ? gProvider->trackWord() : "Trk";
   v.emptyDetail = gQuery.ok() ? "None in the timetable" : gLive.error[0] ? gLive.error : "None due right now";
+  if (haveCancelled) {
+    v.cancelled = &cancelled;
+    v.cancelReason = reason;
+  }
 
   uint32_t key = hashMix(0xB0A2u, (uint32_t)(now / 60));
   key = hashMix(key, count);
@@ -215,6 +247,7 @@ void drawRunningScreen() {
   // A late train (or a bus instead): alternate the board with an alert saying so.
   v.alert = boardHasAlert(v) && millis() % (kBoardShowMs + kAlertShowMs) >= kBoardShowMs;
   key = hashMix(key, v.live | (v.pastEnd << 1) | (wifiOk << 2) | (v.alert << 3));
+  if (haveCancelled) key = hashMix(key, (uint32_t)cancelled.dep);
   if (key != gScreenKey) {
     displayBoard(v);
     gScreenKey = key;

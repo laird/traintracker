@@ -85,6 +85,18 @@ Live data gives each train's expected time and its status at your station.
   **rim turns yellow** and the top edge says `+5 late`.
 * **Replacement buses:** the rim turns yellow and the top edge says `BUS`.
 * **Departed or cancelled:** the train is dropped and the next one shown.
+* **Cancelled before it starts (NJ Transit):** NJ Transit's live feed only
+  includes trains that have left their first station, so on its own a
+  train cancelled at New York Penn would still show from the timetable. The
+  tracker also reads NJ Transit's service alerts every 2 minutes, e.g. "NEC
+  train #3961, the 6:37 PM departure from Penn Station New York, scheduled
+  to arrive in Trenton at 7:58 PM, is canceled due to equipment
+  availability".
+  * **Matching:** a train is identified by its line, its last stop and its
+    arrival time there, all of which the timetable knows. So the cancelled
+    train is matched at your station too, and dropped.
+  * **On screen:** for the next two hours, the board alternates with a
+    "Cancelled · the 7:40 · equipment availability" alert.
 
 While a train is late or replaced by a bus, the screen **alternates**: the
 board for 4 seconds, then an alert for 2.5 seconds. The alert shows a

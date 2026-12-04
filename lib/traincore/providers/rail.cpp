@@ -10,6 +10,7 @@
 #include "../mbta_v3.h"
 #include "../njt.h"
 #include "../njt_api.h"
+#include "../cancellations.h"
 #include "providers.h"
 
 namespace {
@@ -184,10 +185,20 @@ class NjTransit : public TimetableRail {
     }, &err);
     if (!res.ok && err) res.error = err;
     else if (!res.ok && !res.error) res.error = "HTTP error";
+    if (res.ok) updateCancellations(c, f);
     return res;
   }
 
-  void forget() override { gtfs_.forget(); }
+  int cancellations(const Cancellation** out) const override {
+    *out = cancelled_;
+    return numCancelled_;
+  }
+
+  void forget() override {
+    gtfs_.forget();
+    numCancelled_ = 0;
+    alertsAt_ = 0;
+  }
   bool canCheckLogin() const override { return true; }
 
   // Getting an account: free, but NJ Transit approves each one by hand.
@@ -253,7 +264,41 @@ class NjTransit : public TimetableRail {
   }
 
  private:
+  // NJ Transit's alerts, every 2 minutes (they aren't rate limited): the
+  // cancelled trains they describe, placed on the timetable.
+  void updateCancellations(const CredValues& c, Fetcher& f) {
+    time_t now = providerNow();
+    if (alertsAt_ && now - alertsAt_ < 120) return;
+    alertsAt_ = now;
+    const NetData* net = agencyByKey(key());
+    if (!net) return;
+    struct Ctx {
+      const NetData* net;
+      Cancellation list[kMaxCancelled];
+      int n;
+    };
+    static Ctx ctx;
+    ctx.net = net;
+    ctx.n = 0;
+    bool ok = false;
+    const char* err = nullptr;
+    gtfs_.call("getAlerts", nullptr, 0, c, f, [&](ByteSource& body, int length) {
+      ok = parseGtfsRtAlerts(body, length > 0 ? (uint32_t)length : 0, [](const GtfsAlert& a, void* p) {
+        Ctx& x = *(Ctx*)p;
+        if (x.n < kMaxCancelled && parseCancellation(a, *x.net, &x.list[x.n])) x.n++;
+      }, &ctx, &err);
+      return ok;
+    }, &err);
+    if (!ok) return;  // keep the last good list
+    memcpy(cancelled_, ctx.list, sizeof cancelled_);
+    numCancelled_ = ctx.n;
+  }
+
+  static const int kMaxCancelled = 12;
   NjtSession gtfs_;
+  Cancellation cancelled_[kMaxCancelled];
+  int numCancelled_ = 0;
+  time_t alertsAt_ = 0;
 };
 
 // MBTA: optional free API key (lifts the 20 requests/minute keyless limit).
