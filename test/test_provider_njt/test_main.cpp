@@ -85,7 +85,7 @@ void test_njt_token_lifecycle() {
 
   // 1. Login refused: error, no trips request.
   MockFetcher refused;
-  refused.on("getToken", text(R"({"Authenticated":"False","UserToken":null})"));
+  refused.on("getToken", text(R"({"Authenticated":"False","UserToken":""})"));  // as recorded 2026-12-04
   n = 0;
   LiveResult r = njt.live(query("njt", "125", "9"), login(), refused, 0, out, &n, 4);
   TEST_ASSERT_FALSE(r.ok);
@@ -120,15 +120,33 @@ void test_njt_token_lifecycle() {
   TEST_ASSERT_EQUAL(1, f.count("getToken"));
   TEST_ASSERT_EQUAL(2, f.count("getTripUpdates"));
 
-  // 5. Token rejected (an error page instead of protobuf): dropped, re-login next time.
+  // 5. Network trouble or a busy server: the token is kept (no new login).
+  MockFetcher flaky;
+  flaky.on("getTripUpdates", {}, -1);
+  n = 0;
+  r = njt.live(query("njt", "125", "9"), login(), flaky, 0, out, &n, 4);
+  TEST_ASSERT_FALSE(r.ok);
+  flaky.routes.clear();
+  flaky.on("getTripUpdates", text("Service Unavailable"), 503);
+  r = njt.live(query("njt", "125", "9"), login(), flaky, 0, out, &n, 4);
+  TEST_ASSERT_FALSE(r.ok);
+  TEST_ASSERT_EQUAL(0, flaky.count("getToken"));
+  n = 0;
+  r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
+  TEST_ASSERT_TRUE(r.ok);
+  TEST_ASSERT_EQUAL(1, f.count("getToken"));
+
+  // 6. Token rejected, exactly as NJ Transit does it (recorded 2026-12-04):
+  //    HTTP 500 {"errorMessage":"Invalid token."}. Dropped; log in again next time.
   MockFetcher expired;
-  expired.on("getTripUpdates", text("Invalid token"));
-  expired.on("getToken", text(R"({"Authenticated":"True","UserToken":"tok-456"})"));
+  expired.on("getTripUpdates", text(R"({"errorMessage":"Invalid token."})"), 500);
   n = 0;
   r = njt.live(query("njt", "125", "9"), login(), expired, 0, out, &n, 4);
   TEST_ASSERT_FALSE(r.ok);
+  TEST_ASSERT_EQUAL_STRING("token expired", r.error);
   gNow += 601;
   r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
+  TEST_ASSERT_TRUE(r.ok);
   TEST_ASSERT_EQUAL(2, f.count("getToken"));
 }
 

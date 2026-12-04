@@ -79,6 +79,7 @@ struct LiveResult {
   const char* error = nullptr;
   uint64_t feedTime = 0;  // source's own clock, if it has one (unix seconds)
   int seen = 0;           // items in the response, for logging
+  int httpStatus = 0;     // of the data request (-1 = no connection), where a provider needs it
 };
 
 class Provider {

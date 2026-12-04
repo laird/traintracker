@@ -125,6 +125,7 @@ LiveResult fetchGtfsRt(Fetcher& f, HttpRequest& req, const Query& q, int64_t not
     return g.ok;
   });
   if (status != 200 && !res.error) res.error = status < 0 ? "network error" : "HTTP error";
+  res.httpStatus = status;
   return res;
 }
 
@@ -175,7 +176,13 @@ class NjTransit : public TimetableRail {
     req.body = body;
     req.bodyLen = njtMultipart(body, sizeof body, names, values, 1);
     res = fetchGtfsRt(f, req, q, notBefore, out, n, cap);
-    if (!res.ok) token_[0] = 0;  // expired or refused: log in again next time
+    // NJ Transit answers an expired or unknown token with HTTP 500 and
+    // {"errorMessage":"Invalid token."}: log in again next time. Anything else
+    // (no connection, a busy server) keeps the token, since logins are limited.
+    if (res.httpStatus == 500 || res.httpStatus == 401 || res.httpStatus == 403) {
+      token_[0] = 0;
+      res.error = "token expired";
+    }
     return res;
   }
 
