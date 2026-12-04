@@ -393,9 +393,19 @@ page from your home network. Pick your station there.
   and the IP address for a few seconds.
 * **Hold BOOT for 2 seconds:** brings back the setup codes, for example to
   move the tracker to a new Wi-Fi.
-* **If your Wi-Fi is down for 30 seconds**, the setup codes come back by
-  themselves. While nobody is using them, the tracker retries your Wi-Fi
-  every 3 minutes.
+* **If your Wi-Fi can't be joined at start-up** for 30 seconds, the setup
+  codes come back by themselves. While nobody is using them, the tracker
+  retries your Wi-Fi every 3 minutes.
+* **If your Wi-Fi drops while running,** the tracker keeps counting down
+  from the timetable and keeps reconnecting. After a minute it also opens
+  its setup Wi-Fi, and the board alternates with a **Wi-Fi lost** code that
+  joins it, so you can pick another network or fix the password from your
+  phone. It closes again as soon as your Wi-Fi is back.
+* **If a login stops working** (NJ Transit refuses it), the board
+  alternates with a **Login failed** code that opens the settings page,
+  where the login can be fixed and checked.
+
+![Wi-Fi lost and login failed](docs/round-fix.png)
 
 The settings page also says whether live data is working ("Live data:
 updated 9:14 PM"), or since when and why not ("unavailable since 8:50 PM

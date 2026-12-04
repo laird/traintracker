@@ -263,6 +263,28 @@ def qr_screen(text, label="SETUP"):
     return img
 
 
+def qr_alert(text, title, city="us"):
+    """displayQrAlert() in src/display.cpp: yellow ring, white inside, code and what's wrong."""
+    use_city(city)
+    img = Image.new("RGB", (W, H), rgb565(YELLOW))
+    d = ImageDraw.Draw(img)
+    d.ellipse((8, 8, 151, 151), fill=(255, 255, 255))
+    q = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L, border=0)
+    q.add_data(text)
+    q.make(fit=True)
+    m = q.get_matrix()
+    n = len(m)
+    size, x0, y0 = 88, 80 - 44, 70 - 44
+    edge = [i * size // n for i in range(n + 1)]
+    for y in range(n):
+        for x in range(n):
+            if m[y][x]:
+                d.rectangle((x0 + edge[x], y0 + edge[y], x0 + edge[x + 1] - 1, y0 + edge[y + 1] - 1), fill=(0, 0, 0))
+    f = 1 if PACK[1].width(title) <= width_for(129, 22) - 16 else 0
+    PACK[f].draw(img, title, 80, 129, (0, 0, 0))
+    return img
+
+
 def message(title, detail):
     img = Image.new("RGB", (W, H), (0, 0, 0))
     draw_fit(img, title, 80, 66, 4, width_for(66, 22), (255, 255, 255))
@@ -465,6 +487,14 @@ def main(out_dir, logo_png=None):
         (board(26, "9:27", "9:53", "Grand Central", live=False, old=True, arr="10:32", line=HUDSON),
          "Timetable out of date\n(renewal failing)"),
     ], out_dir / "round-status.png", cols=5)
+    sheet([
+        (board(13, "9:09", "9:22", "Grand Central", live=False, wifi=False, arr="10:01", line=HUDSON),
+         "Wi-Fi lost: the board\n(timetable)..."),
+        (qr_alert("WIFI:T:WPA;S:TT-A2B;P:3fa2b19c;;", "Wi-Fi lost"), "...alternates with a code\nto join the tracker's Wi-Fi"),
+        (board(18, "6:40", "6:58", "New York Penn Station", stop="Princeton Jct.", live=False, arr="8:14", line=0xDD3439),
+         "NJ Transit refused\nthe login: the board..."),
+        (qr_alert("http://192.168.1.42/", "Login failed"), "...alternates with a code\nto the settings page"),
+    ], out_dir / "round-fix.png", cols=4)
     sheet([
         (board(12, "7:41", "7:53", "Penn Station", line=0x00985F, zone="EDT", stop="Woodmere", arr="8:31"), "LIRR, Woodmere\n(summer: EDT)"),
         (board(18, "8:02", "8:20", "South Station", line=0x80276C, stop="Needham Center", arr="8:57"), "MBTA, Needham Center"),

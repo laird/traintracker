@@ -42,6 +42,8 @@ uint32_t gScreenKey = 0;      // hash of what is on screen; redraw when it chang
 uint32_t gInfoUntil = 0;      // showing the info screen until this millis()
 char gApSsid[32], gApPassword[16];
 char gHostName[32];  // zeroconf name: traintracker-a2b(.local)
+uint32_t gWifiLostSince = 0;  // Running, but the home Wi-Fi has been gone since (0 = connected)
+bool gRescueAp = false;       // ... long enough that the setup Wi-Fi is open alongside
 
 bool timeValid() { return time(nullptr) > 1700000000; }
 
@@ -80,6 +82,26 @@ void startRunning() {
   portalBegin(gSettings, false, nullptr, nullptr);
   Serial.printf("wifi: %s, settings at http://%s.local/ or http://%s/\n", WiFi.localIP().toString().c_str(),
                 gHostName, WiFi.localIP().toString().c_str());
+}
+
+// Home Wi-Fi gone for a minute while running: keep trying it, keep showing
+// the timetable, and open the setup Wi-Fi alongside so a new network (or
+// password) can be entered from a phone. Closed again once Wi-Fi is back.
+void startRescueAp() {
+  portalEnd();
+  portalBegin(gSettings, true, gApSsid, gApPassword);  // AP + station: still reconnecting
+  gRescueAp = true;
+  gScreenKey = 0;
+  Serial.printf("wifi: lost; setup Wi-Fi %s open alongside\n", gApSsid);
+}
+
+void stopRescueAp() {
+  portalEnd();
+  WiFi.mode(WIFI_STA);
+  portalBegin(gSettings, false, nullptr, nullptr);
+  gRescueAp = false;
+  gScreenKey = 0;
+  Serial.println("wifi: back; setup Wi-Fi closed");
 }
 
 // ---------------------------------------------------------------- screens
@@ -265,9 +287,41 @@ void drawRunningScreen() {
     key = hashMix(key, (uint32_t)(trains[i].delaySec / 60));
     key = hashMix(key, ((uint32_t)trains[i].track[0] << 8) | trains[i].track[1] | (trains[i].bus() << 16));
   }
-  // A late train (or a bus instead): alternate the board with an alert saying so.
-  v.alert = boardHasAlert(v) && millis() % (kBoardShowMs + kAlertShowMs) >= kBoardShowMs;
-  key = hashMix(key, v.live | (v.pastEnd << 1) | (wifiOk << 2) | (v.alert << 3));
+  // Something to fix, with a QR code to fix it: the home Wi-Fi is gone (join
+  // the setup Wi-Fi), or the system refused the login (open the settings).
+  char qr[96] = "", qrTitle[24] = "", why[160] = "";
+  if (gRescueAp) {
+    if (portalSetupClients() > 0) {
+      snprintf(qr, sizeof qr, "http://192.168.4.1/");
+      snprintf(qrTitle, sizeof qrTitle, "SETUP");
+    } else {
+      wifiQrText(gApSsid, gApPassword, qr, sizeof qr);
+      snprintf(qrTitle, sizeof qrTitle, "Wi-Fi lost");
+    }
+    snprintf(why, sizeof why, "Can't reach %s. Scan to join the tracker's Wi-Fi and pick a network.", gSettings.ssid);
+  } else if (gProvider && wifiOk && gProvider->loginStatus(credsFor(gSettings, *gProvider), why, sizeof why) < 0) {
+    snprintf(qr, sizeof qr, "http://%s/", WiFi.localIP().toString().c_str());
+    snprintf(qrTitle, sizeof qrTitle, "Login failed");
+  }
+
+  // Alternate the board with what needs saying: an alert (late, cancelled,
+  // line news) and/or the QR code to fix something.
+  bool haveAlert = boardHasAlert(v);
+  uint32_t cycle = kBoardShowMs + (haveAlert ? kAlertShowMs : 0) + (qr[0] ? kQrShowMs : 0);
+  uint32_t phase = millis() % cycle;
+  if (qr[0] && phase >= kBoardShowMs + (haveAlert ? kAlertShowMs : 0)) {
+    uint32_t qkey = hashMix(0x9A1Eu, (uint32_t)qr[7] | (uint32_t)qrTitle[0] << 8 | (uint32_t)strlen(qr) << 16);
+    if (qkey != gScreenKey) {
+      char host[40];
+      snprintf(host, sizeof host, "%s.local", gHostName);
+      const char* lines[] = {why, gRescueAp ? gApSsid : host};
+      displayQrAlert(qr, qrTitle, lines, 2);
+      gScreenKey = qkey;
+    }
+    return;
+  }
+  v.alert = haveAlert && phase >= kBoardShowMs;
+  key = hashMix(key, v.live | (v.pastEnd << 1) | (wifiOk << 2) | (v.alert << 3) | (gRescueAp << 4));
   if (haveCancelled) key = hashMix(key, (uint32_t)cancelled.dep);
   if (v.note)
     for (const char* p = v.note->text; *p; p++) key = hashMix(key, (uint8_t)*p);
@@ -402,6 +456,13 @@ void loop() {
       break;
 
     case Mode::Running:
+      if (WiFi.status() != WL_CONNECTED) {
+        if (!gWifiLostSince) gWifiLostSince = millis() | 1;
+        if (!gRescueAp && millis() - gWifiLostSince > 60000UL) startRescueAp();
+      } else {
+        gWifiLostSince = 0;
+        if (gRescueAp) stopRescueAp();
+      }
       maybeUpdateTimetables();
       if (WiFi.status() == WL_CONNECTED && gProvider && gProvider->hasLive(credsFor(gSettings, *gProvider)) &&
           gSettings.hasStop() &&

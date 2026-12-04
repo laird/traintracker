@@ -956,3 +956,35 @@ void displayQr(const char* qrText, const char* caption, const char* const* lines
   present();
   setLed({0, 0, 0});
 }
+
+void displayQrAlert(const char* qrText, const char* title, const char* const* lines, int n) {
+  resetMarquees();
+  gEdgeInset = 0;
+  TFT_eSPI& d = g();
+  int W = d.width(), H = d.height(), cx = W / 2;
+  if (kRound) {
+    // Yellow alert ring; inside, white with the code and what's wrong.
+    d.fillScreen(kYellow);
+    d.fillSmoothCircle(cx, cx, cx - 8, TFT_WHITE, kYellow);
+    drawQr(qrText, cx - 44, 70 - 44, 88);
+    FontRole r = cityTextWidth(title, kFontText, 4) <= widthFor(129, 22) - 16 ? kFontText : kFontRim;
+    drawCityText(title, r, r == kFontText ? 4 : 2, cx, 129, TFT_BLACK, TFT_WHITE);
+  } else {
+    // As displayQr, framed in yellow.
+    d.fillScreen(TFT_BLACK);
+    for (int i = 0; i < 4; i++) d.drawRect(i, i, W - 2 * i, H - 2 * i, kYellow);
+    int q = H - 12 < W / 2 ? H - 12 : W / 2;
+    d.fillRect(6, (H - q) / 2, q, q, TFT_WHITE);
+    int margin = q / 14;
+    drawQr(qrText, 6 + margin, (H - q) / 2 + margin, q - 2 * margin);
+    int tx = q + 14, tw = W - tx - 8;
+    d.setTextDatum(TL_DATUM);
+    d.setTextColor(kYellow, TFT_BLACK);
+    int y = H / 2 - (n + 1) * 11;
+    d.drawString(title, tx, y, d.textWidth(title, 4) <= tw ? 4 : 2);
+    y += 30;
+    d.setTextColor(TFT_WHITE, TFT_BLACK);
+    for (int i = 0; i < n; i++, y += 20) drawFit(lines[i], tx, y, 2, tw);
+  }
+  present();
+}

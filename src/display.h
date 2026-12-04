@@ -50,3 +50,8 @@ const uint32_t kBoardShowMs = 4000, kAlertShowMs = 2500;
 void displayBoard(const BoardView& v);
 // A QR code with a caption. On wide screens `lines` are shown beside it.
 void displayQr(const char* qrText, const char* caption, const char* const* lines, int n);
+// Something the person must fix, with the code that leads there ("Wi-Fi
+// lost", "Login failed"): alternates with the board. Yellow-framed.
+void displayQrAlert(const char* qrText, const char* title, const char* const* lines, int n);
+// How long each screen shows while the board alternates with a QR alert.
+const uint32_t kQrShowMs = 5000;
