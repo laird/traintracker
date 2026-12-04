@@ -33,6 +33,8 @@ struct Departure {
   int32_t delaySec = 0;   // > 0 = running late
   char track[4] = {0};    // platform track, if announced
   char status[16] = {0};  // railroad's own status: "On-Time", "Late", "Bus", "All aboard" ...
+  bool cancelled = false; // the live data says this train won't run (or won't stop here): kept
+                          // so the screen can say so, then dropped
 
   // At least `minutes` behind schedule (0 = never counts as late).
   bool lateBy(int minutes) const { return minutes > 0 && delaySec >= minutes * 60 - 30; }

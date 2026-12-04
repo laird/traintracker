@@ -137,7 +137,9 @@ function city(){const c=$('city').value,ps=D.providers.filter(p=>p.city===c);pic
  $('q').placeholder=ps.map(p=>p.search).filter(x=>x).join(' / ');
  $('qhint').textContent='Searches '+ps.map(p=>p.name).join(', ')+'.'+(D.online?'':' Without internet yet, only downloaded timetables can be searched: save your Wi-Fi and city first, then search here again.');
  const cur=c===D.cfg.city&&D.cfg.stop;const p=prov(D.cfg.agency),v=p&&p.validUntil?String(p.validUntil):'';
- $('current').textContent=cur?'Now: '+D.cfg.summary+'.'+(v?' Timetable valid until '+v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6)+' (renewed automatically).':'')+' Search to change it.':''}
+ const L=D.live||{},hm=t=>new Date(t*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+ const live=!cur||!D.online?'':L.since?' Live data unavailable since '+hm(L.since)+' ('+L.why+'): showing the timetable.':L.updated?' Live data: updated '+hm(L.updated)+'.':'';
+ $('current').textContent=cur?'Now: '+D.cfg.summary+'.'+live+(v?' Timetable valid until '+v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6)+' (renewed automatically).':'')+' Search to change it.':''}
 function creds(p){const box=$('creds');box.innerHTML='';if(!p)return;
  p.creds.forEach(f=>{const l=document.createElement('label');l.textContent=f.label;const i=document.createElement('input');
   i.name=f.key;i.autocomplete='off';i.maxLength=63;if(f.secret){i.type='password';if(f.has)i.placeholder='(unchanged)'}else i.value=f.value||'';
@@ -314,7 +316,9 @@ void handleConfig() {
     out += "]}";
   }
   out += "],\"online\":" + String(WiFi.status() == WL_CONNECTED ? "true" : "false") +
-         ",\"fw\":{\"version\":\"" + jsonEscape(otaVersion()) + "\",\"available\":\"" +
+         ",\"live\":{\"updated\":" + String((long)liveHealth().updated) + ",\"since\":" +
+         String((long)liveHealth().failingSince) + ",\"why\":\"" + jsonEscape(liveErrorWords(liveHealth().error)) +
+         "\"}" + ",\"fw\":{\"version\":\"" + jsonEscape(otaVersion()) + "\",\"available\":\"" +
          jsonEscape(otaAvailable()) + "\",\"status\":\"" + jsonEscape(otaStatus()) + "\"}" +
          ",\"networks\":" + networksJson() + "}";
   server.send(200, "application/json", out);

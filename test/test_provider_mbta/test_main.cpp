@@ -1,6 +1,7 @@
 // MBTA Commuter Rail provider: V3 predictions, timetable search.
 #include "../helpers/helpers.h"
 #include "../helpers/provider_checks.h"
+#include "service_notes.h"
 #include "mbta_v3.h"
 
 
@@ -37,7 +38,9 @@ void test_mbta_predictions_synthetic() {
   MbtaResult r = parseMbtaPredictions(src, resolve(query("mbta", "place-NEC-2173", "", true)), 0, out, &n, 8);
   TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
   TEST_ASSERT_EQUAL(4, r.predictions);
-  TEST_ASSERT_EQUAL(2, n);  // p2 has no departure (ends here), p3 cancelled
+  TEST_ASSERT_EQUAL(3, n);  // p2 has no departure (ends here); p3 cancelled: kept, marked
+  TEST_ASSERT_TRUE(out[1].cancelled);
+  TEST_ASSERT_EQUAL_INT64(parseIso8601("2026-11-29T10:20:00-05:00"), out[1].dep);
   TEST_ASSERT_EQUAL_INT64(parseIso8601("2026-11-29T10:08:00-05:00"), out[0].dep);
   TEST_ASSERT_EQUAL(420, out[0].delaySec);
   TEST_ASSERT_TRUE(out[0].lateBy(2));
@@ -45,8 +48,9 @@ void test_mbta_predictions_synthetic() {
   TEST_ASSERT_EQUAL_STRING("Delayed", out[0].status);
   TEST_ASSERT_EQUAL_STRING("South Sta", out[0].dest);  // matched to the station table
   TEST_ASSERT_EQUAL_STRING("Providence/Stoughton", agencyByKey("mbta")->lines[out[0].line].name);
-  TEST_ASSERT_EQUAL_STRING("Somewhere New", out[1].dest);  // unknown headsign kept as text
-  TEST_ASSERT_EQUAL(0xFF, out[1].term);
+  TEST_ASSERT_EQUAL_STRING("Somewhere New", out[2].dest);  // unknown headsign kept as text
+  TEST_ASSERT_EQUAL(0xFF, out[2].term);
+  TEST_ASSERT_FALSE(out[2].cancelled);
 }
 
 void test_mbta_predictions_real() {
@@ -127,6 +131,36 @@ void test_mbta_schedule() {
   checkSchedule("mbta", "place-NB-0127", "", false, "Needham Hts");
 }
 
+
+// The MBTA's alerts (recorded Dec 3 2026): the Worcester line shuttle at
+// Wellesley Square; Lowell line delays at Wilmington; one-train delays and
+// platform notices are left out.
+void test_mbta_service_notes() {
+  Provider& p = *providerByKey("mbta");
+  auto notesAt = [&](const char* stop, const char* route, const ServiceNote** list) {
+    p.forget();
+    MockFetcher f;
+    f.on("/predictions", text(R"({"data":[],"included":[]})"));
+    f.on("/alerts", readFile("test/data/mbta_alerts.json"));
+    Departure out[4];
+    int n = 0;
+    p.live(query("mbta", stop, route, true), CredValues(), f, 0, out, &n, 4);
+    return p.serviceNotes(list);
+  };
+  const ServiceNote* list;
+  TEST_ASSERT_EQUAL(1, notesAt("place-WML-0147", "CR-Worcester", &list));
+  TEST_ASSERT_EQUAL_STRING("Buses", list[0].title);
+  TEST_ASSERT_EQUAL_STRING("Framingham/Worcester line", list[0].line);
+  TEST_ASSERT_NOT_NULL(strstr(list[0].text, "replaced by shuttle bus"));  // (the long header, shortened)
+  // Ashland is beyond Framingham: the shuttle doesn't concern it.
+  TEST_ASSERT_EQUAL(0, notesAt("place-WML-0252", "CR-Worcester", &list));
+  TEST_ASSERT_EQUAL(1, notesAt("place-NHRML-0152", "CR-Lowell", &list));
+  TEST_ASSERT_EQUAL_STRING("Delays", list[0].title);
+  TEST_ASSERT_NOT_NULL(strstr(list[0].text, "significant delays"));
+  setProviderClock(nullptr);
+  p.forget();
+}
+
 void setUp() {}
 void tearDown() {}
 
@@ -140,5 +174,6 @@ int main() {
   RUN_TEST(test_mbta_api_key_and_errors);
   RUN_TEST(test_mbta_search_and_directions);
   RUN_TEST(test_mbta_schedule);
+  RUN_TEST(test_mbta_service_notes);
   return UNITY_END();
 }

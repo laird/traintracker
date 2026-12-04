@@ -15,6 +15,7 @@
 
 #include "config.h"
 #include "cancellations.h"
+#include "service_notes.h"
 #include "display.h"
 #include "fontpack.h"
 #include "feed.h"
@@ -138,7 +139,23 @@ void drawInfoScreen() {
   else snprintf(ip, sizeof ip, "No Wi-Fi");
   char host[40];
   snprintf(host, sizeof host, "%s.local", gHostName);
-  const char* lines[] = {stopName(), line, gProvider->name(), host, ip};
+  // How live data is doing: "Metro-North live 9:14", or why it isn't.
+  char live[48];
+  const LiveHealth& h = liveHealth();
+  char t[12];
+  if (!gProvider->hasLive(credsFor(gSettings, *gProvider))) {
+    snprintf(live, sizeof live, "%s: timetable", gProvider->name());
+  } else if (h.failingSince) {
+    snprintf(live, sizeof live, "No live data: %s", liveErrorWords(h.error));
+  } else if (h.updated) {
+    struct tm lt;
+    localtime_r(&h.updated, &lt);
+    strftime(t, sizeof t, "%H:%M", &lt);
+    snprintf(live, sizeof live, "%s live %s", gProvider->name(), t);
+  } else {
+    snprintf(live, sizeof live, "%s", gProvider->name());
+  }
+  const char* lines[] = {stopName(), line, live, host, ip};
   displayInfo(lines, 5);
 }
 
@@ -192,29 +209,30 @@ void drawRunningScreen() {
   ScheduleInfo si;
   if (gQuery.ok()) si = addScheduled(gQuery, schedFrom, trains, &count, 8);
 
-  // Drop trains the railroad's alerts say are cancelled; remember the first
-  // (if within 2 hours) to say so on screen.
+  // Drop cancelled trains -- marked so in the live data, or named in the
+  // railroad's alerts -- and remember the first (if within 2 hours) to say so.
   static Departure cancelled;
   static char reason[48];
   bool haveCancelled = false;
   const Cancellation* list;
   int numCancelled = gProvider ? gProvider->cancellations(&list) : 0;
-  if (numCancelled) {
-    int kept = 0;
-    for (int i = 0; i < count; i++) {
-      const Cancellation* c = findCancellation(trains[i], list, numCancelled);
-      if (c && (!c->until || c->until > now)) {
-        if (!haveCancelled && trains[i].dep - now < 2 * 3600) {
-          cancelled = trains[i];
-          snprintf(reason, sizeof reason, "%s", c->reason);
-          haveCancelled = true;
-        }
-        continue;
-      }
+  int kept = 0;
+  for (int i = 0; i < count; i++) {
+    const Cancellation* c = numCancelled ? findCancellation(trains[i], list, numCancelled) : nullptr;
+    if (c && c->until && c->until <= now) c = nullptr;
+    if (!c && !trains[i].cancelled) {
       trains[kept++] = trains[i];
+      continue;
     }
-    count = kept;
+    if (!haveCancelled && trains[i].dep - now < 2 * 3600) {
+      cancelled = trains[i];
+      // Why: the alert's reason, or "skips this stop" (MBTA), or nothing.
+      const char* why = c ? c->reason : !strcmp(trains[i].status, "Skips this stop") ? "skips this stop" : "";
+      snprintf(reason, sizeof reason, "%s", why);
+      haveCancelled = true;
+    }
   }
+  count = kept;
   if (count > 3) count = 3;
 
   BoardView v;
@@ -234,6 +252,9 @@ void drawRunningScreen() {
     v.cancelled = &cancelled;
     v.cancelReason = reason;
   }
+  // News about the line (delays, suspensions, buses ...): the most important.
+  const ServiceNote* notes;
+  if (gProvider && gProvider->serviceNotes(&notes) > 0) v.note = &notes[0];
 
   uint32_t key = hashMix(0xB0A2u, (uint32_t)(now / 60));
   key = hashMix(key, count);
@@ -248,6 +269,8 @@ void drawRunningScreen() {
   v.alert = boardHasAlert(v) && millis() % (kBoardShowMs + kAlertShowMs) >= kBoardShowMs;
   key = hashMix(key, v.live | (v.pastEnd << 1) | (wifiOk << 2) | (v.alert << 3));
   if (haveCancelled) key = hashMix(key, (uint32_t)cancelled.dep);
+  if (v.note)
+    for (const char* p = v.note->text; *p; p++) key = hashMix(key, (uint8_t)*p);
   if (key != gScreenKey) {
     displayBoard(v);
     gScreenKey = key;

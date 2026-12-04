@@ -11,6 +11,7 @@
 #include "../mbta_v3.h"  // parseIso8601
 #include "json_source.h"
 #include "providers.h"
+#include "../service_notes.h"
 
 namespace {
 const char* kApi = "https://api.tfl.gov.uk";
@@ -105,13 +106,17 @@ class Tfl : public Provider {
     } else {
       snprintf(req.url, sizeof req.url, "%s/StopPoint/%s/Arrivals%s", kApi, q.stop, keyParam(c, '?'));
     }
+    sNumLines_ = 0;
     int status = f.fetch(req, [&](ByteSource& body, int) {
       res.ok = parseArrivals(body, q, notBefore, out, n, cap, &res.seen, &res.error);
       return res.ok;
     });
     if (status != 200 && !res.error) res.error = status < 0 ? "network error" : "HTTP error";
+    if (res.ok && notes_.due(300)) updateNotes(q, c, f);
     return res;
   }
+  int serviceNotes(const ServiceNote** out) const override { return notes_.get(out); }
+  void forget() override { notes_ = NoteList(); }
 
   // Exposed for tests: TfL arrivals JSON -> departures.
   static bool parseArrivals(ByteSource& body, const Query& q, int64_t notBefore, Departure* out, int* n, int cap,
@@ -149,11 +154,91 @@ class Tfl : public Provider {
       bool dup = false;  // the same vehicle listed twice
       for (int i = 0; i < *n && !dup; i++) dup = out[i].dep == d.dep && !strcmp(out[i].trip, d.trip);
       if (!dup) insertSorted(out, n, cap, d);
+      noteLineSeen(arr["lineId"] | "");
     }
     return true;
   }
 
+  // TfL's status of each line: "Good Service", or "Minor Delays", "Part
+  // Suspended" ... with a reason. Exposed for tests. Returns how many notes,
+  // or -1 for a bad reply.
+  static int parseLineStatus(ByteSource& body, ServiceNote* out, int cap) {
+    JsonDocument filter;
+    JsonObject l = filter.add<JsonObject>();
+    l["id"] = true;
+    l["name"] = true;
+    l["modeName"] = true;
+    JsonObject st = l["lineStatuses"].add<JsonObject>();
+    st["statusSeverity"] = true;
+    st["statusSeverityDescription"] = true;
+    st["reason"] = true;
+    JsonDocument doc;
+    JsonByteReader reader{body};
+    if (deserializeJson(doc, reader, DeserializationOption::Filter(filter)) || !doc.is<JsonArrayConst>()) return -1;
+    int n = 0;
+    for (JsonObjectConst line : doc.as<JsonArrayConst>()) {
+      for (JsonObjectConst s : line["lineStatuses"].as<JsonArrayConst>()) {
+        int sev = s["statusSeverity"] | 10;
+        // 10 Good Service, 18 No Issues, 19 Information, 13 No Step Free Access: nothing to say.
+        if (sev == 10 || sev == 18 || sev == 19 || sev == 13) continue;
+        ServiceNote note;
+        snprintf(note.title, sizeof note.title, "%s", s["statusSeverityDescription"] | "Disruption");
+        const char* name = line["name"] | "";
+        if (!strcmp(line["modeName"] | "", "bus")) snprintf(note.line, sizeof note.line, "Bus %s", name);
+        else snprintf(note.line, sizeof note.line, "%s", name);
+        // "Victoria Line: Minor delays due to ..." -> "Minor delays due to ..."
+        const char* reason = s["reason"] | "";
+        const char* colon = strstr(reason, ": ");
+        if (colon && colon - reason < 40) reason = colon + 2;
+        shortenText(note.text, sizeof note.text, reason);
+        note.priority = sev == 1 || sev == 2 || sev == 16 ? 5 : sev == 3 || sev == 4 || sev == 5 || sev == 6 || sev == 8 ||
+                                                                  sev == 11 || sev == 20
+                                                              ? 4
+                                                              : 3;
+        addNote(out, &n, cap, note);
+      }
+    }
+    return n;
+  }
+
  private:
+  // Lines seen in the last arrivals (for asking their status).
+  static char sLines_[4][24];
+  static int sNumLines_;
+  static void noteLineSeen(const char* id) {
+    if (!*id) return;
+    for (int i = 0; i < sNumLines_; i++)
+      if (!strcmp(sLines_[i], id)) return;
+    if (sNumLines_ < 4) snprintf(sLines_[sNumLines_++], sizeof sLines_[0], "%s", id);
+  }
+
+  // Each line's status, every 5 minutes.
+  void updateNotes(const Query& q, const CredValues& c, Fetcher& f) {
+    notes_.fetchedAt = providerNow();
+    char ids[110] = "";
+    if (q.route[0]) snprintf(ids, sizeof ids, "%s", q.route);
+    for (int i = 0; i < sNumLines_ && !q.route[0]; i++) {
+      size_t len = strlen(ids);
+      snprintf(ids + len, sizeof ids - len, "%s%s", len ? "," : "", sLines_[i]);
+    }
+    if (!ids[0]) return;
+    char enc[160];
+    urlEncode(ids, enc, sizeof enc);
+    HttpRequest req;
+    snprintf(req.url, sizeof req.url, "%s/Line/%s/Status%s", kApi, enc, keyParam(c, '?'));
+    ServiceNote list[NoteList::kCap];
+    int got = -1;
+    f.fetch(req, [&](ByteSource& body, int) {
+      got = parseLineStatus(body, list, NoteList::kCap);
+      return got >= 0;
+    });
+    if (got < 0) return;
+    memcpy(notes_.list, list, sizeof list);
+    notes_.n = got;
+    notes_.goodAt = providerNow();
+  }
+  NoteList notes_;
+
   // TfL's published line colors, shown as a dot before the trip (never the
   // roundel): Departure::kHasColor | 0xRRGGBB, 0 if unknown.
   static uint32_t lineColor(const char* lineId, const char* mode) {
@@ -287,6 +372,9 @@ class Tfl : public Provider {
 };
 }  // namespace
 
+char Tfl::sLines_[4][24];
+int Tfl::sNumLines_ = 0;
+
 Provider& tflProvider() {
   static Tfl p;
   return p;
@@ -298,3 +386,5 @@ bool tflParseArrivals(ByteSource& body, const Query& q, int64_t notBefore, Depar
   const char* err = nullptr;
   return Tfl::parseArrivals(body, q, notBefore, out, n, cap, &seen, &err);
 }
+
+int tflParseLineStatus(ByteSource& body, ServiceNote* out, int cap) { return Tfl::parseLineStatus(body, out, cap); }

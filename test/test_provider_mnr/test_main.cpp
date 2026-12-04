@@ -1,6 +1,7 @@
 // Metro-North provider: MTA GTFS-realtime, timetable search and directions.
 #include "../helpers/helpers.h"
 #include "../helpers/provider_checks.h"
+#include "service_notes.h"
 
 
 
@@ -115,6 +116,57 @@ void test_mnr_schedule() {
   checkSchedule("mnr", "25", "1", true, "GCT");
 }
 
+
+static time_t gClock = 1796361000;  // 2026-12-03 23:30 EST
+static time_t mnrClock() { return gClock; }
+
+// The MTA's Metro-North alerts (recorded Dec 3 2026), as service notes: only
+// riders at the stations or on the lines they're about see them.
+void test_mnr_service_notes() {
+  setProviderClock(mnrClock);
+  Provider& p = *providerByKey("mnr");
+  auto notesAt = [&](const char* stop, const char* route, const ServiceNote** list) {
+    p.forget();
+    MockFetcher f;
+    f.on("gtfs-mnr", readFile("test/data/mnr.pb"));
+    f.on("mnr-alerts", readFile("test/data/mnr_alerts.pb"));
+    Departure out[4];
+    int n = 0;
+    p.live(query("mnr", stop, route, true), CredValues(), f, 0, out, &n, 4);
+    TEST_ASSERT_EQUAL(1, f.count("mnr-alerts"));
+    return p.serviceNotes(list);
+  };
+  const ServiceNote* list;
+  // Wassaic: "Buses replace trains between Southeast and Wassaic" (names its stations).
+  TEST_ASSERT_EQUAL(1, notesAt("177", "2", &list));
+  TEST_ASSERT_EQUAL_STRING("Buses", list[0].title);
+  TEST_ASSERT_EQUAL_STRING("Harlem line", list[0].line);
+  TEST_ASSERT_EQUAL_STRING("Buses replace trains between Southeast and Wassaic", list[0].text);
+  // Seymour, on the Waterbury branch: "Buses replace trains between Bridgeport and Waterbury" (the line).
+  TEST_ASSERT_EQUAL(1, notesAt("169", "", &list));
+  TEST_ASSERT_EQUAL_STRING("Waterbury line", list[0].line);
+  // Botanical Garden: "The overpass ... is closed" -- a station matter, shown there only.
+  TEST_ASSERT_EQUAL(1, notesAt("57", "2", &list));
+  TEST_ASSERT_EQUAL_STRING("Closed", list[0].title);
+  // Irvington: nothing for the Hudson line (a Friday-schedule notice isn't news to act on).
+  TEST_ASSERT_EQUAL(0, notesAt("25", "1", &list));
+  // East Norwalk: "Trains skip East Norwalk" -- but not active at this time.
+  TEST_ASSERT_EQUAL(0, notesAt("133", "3", &list));
+  // Checked every 3 minutes, not every fetch.
+  MockFetcher f;
+  f.on("gtfs-mnr", readFile("test/data/mnr.pb"));
+  f.on("mnr-alerts", readFile("test/data/mnr_alerts.pb"));
+  Departure out[4];
+  int n = 0;
+  p.live(query("mnr", "177", "2", true), CredValues(), f, 0, out, &n, 4);
+  TEST_ASSERT_EQUAL(0, f.count("mnr-alerts"));
+  gClock += 181;
+  p.live(query("mnr", "177", "2", true), CredValues(), f, 0, out, &n, 4);
+  TEST_ASSERT_EQUAL(1, f.count("mnr-alerts"));
+  setProviderClock(nullptr);
+  p.forget();
+}
+
 void setUp() {}
 void tearDown() {}
 
@@ -128,5 +180,6 @@ int main() {
   RUN_TEST(test_mnr_search_and_directions);
   RUN_TEST(test_mnr_live_errors);
   RUN_TEST(test_mnr_schedule);
+  RUN_TEST(test_mnr_service_notes);
   return UNITY_END();
 }

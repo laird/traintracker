@@ -192,7 +192,8 @@ def draw_scaled(img, text, font, x, y, max_w, fg):
 
 
 def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wifi=True, zone="EST", nxt=None,
-          trackword="Trk", route="", scroll=0, stop="Irvington", arr="", nxt_arr="", line=None, city=None):
+          trackword="Trk", route="", scroll=0, stop="Irvington", arr="", nxt_arr="", line=None, city=None,
+          status="", old=False):
     use_city(city or ("uk" if zone in ("GMT", "BST") else "us"))
     bg = rgb565(urgency(minutes))
     fg = text_on(urgency(minutes))
@@ -212,9 +213,11 @@ def board(minutes, clock, dep, term, live=True, late=0, track="", bus=False, wif
     elif late >= 2:
         top += f"  +{late} late"
     elif track:
-        top += f"  {trackword} {track}"
+        top += f"  {trackword} {track}" + (f" {status}" if status else "")
+    elif status:
+        top += f"  {status}"
     elif not live:
-        top += "  timetable"
+        top += "  old timetable" if old else "  timetable"
     half = top_half(top)
     draw_rim(img, top, True, band_fg, 270 - half, 270 + half, line=line)
     whole = int(minutes)
@@ -276,41 +279,60 @@ def info(lines):
     return img
 
 
-def alert(late=0, sched="", now="", bus=False, dep="", dest="", city="us", cancelled="", reason=""):
-    """drawAlert() in src/display.cpp: alternates with the board while a train is late."""
+def draw_wrapped(img, text, y, line_h, max_lines):
+    """drawWrapped() in src/display.cpp: greedy word wrap in the rim font, "..." if cut."""
+    words, used = text.split(), 0
+    i = 0
+    for k in range(max_lines):
+        if i >= len(words):
+            break
+        max_w = width_for(y + k * line_h, 14)
+        line = words[i]
+        i += 1
+        while i < len(words) and PACK[0].width(line + " " + words[i]) <= max_w:
+            line += " " + words[i]
+            i += 1
+        if k == max_lines - 1 and i < len(words):
+            while " " in line and PACK[0].width(line + "...") > max_w:
+                line = line.rsplit(" ", 1)[0]
+            line += "..."
+        PACK[0].draw(img, line, 80, y + k * line_h, (0, 0, 0))
+        used += 1
+    return used
+
+
+def alert(late=0, sched="", now="", bus=False, dep="", dest="", city="us", cancelled="", reason="",
+          note=None):
+    """drawAlert() in src/display.cpp: alternates with the board. note = (title, line, text)."""
     use_city(city)
     img = Image.new("RGB", (W, H), rgb565(YELLOW))
     d = ImageDraw.Draw(img)
     y0 = (H - 135) // 2
+    if note:  # a small sign, then the system's own words over 4 lines
+        d.polygon([(80, y0 + 2), (67, y0 + 25), (93, y0 + 25)], fill=(0, 0, 0))
+        d.rectangle((79, y0 + 9, 81, y0 + 17), fill=rgb565(YELLOW))
+        d.rectangle((79, y0 + 20, 81, y0 + 22), fill=rgb565(YELLOW))
+        title, line, text = note
+        f = 1 if PACK[1].width(title) <= width_for(y0 + 42, 22) else 0
+        PACK[f].draw(img, title, 80, y0 + 42, (0, 0, 0))
+        draw_wrapped(img, line, y0 + 63, 15, 1)
+        draw_wrapped(img, text, y0 + 81, 15, 4)
+        return img
     d.polygon([(80, y0 + 6), (56, y0 + 47), (104, y0 + 47)], fill=(0, 0, 0))
-    if PACK:
-        PACK[1].draw(img, "!", 80, y0 + 34, rgb565(YELLOW))
-    else:
-        FONTS.draw(img, "!", 80, y0 + 34, 4, rgb565(YELLOW), "MC")
+    PACK[1].draw(img, "!", 80, y0 + 34, rgb565(YELLOW))
     if cancelled:
         big, word, detail = "Cancelled", f"the {cancelled}", reason
     elif bus:
         big, word, detail = "Bus", "replaces train", f"the {dep} to {dest}"
     else:
         big, word, detail = f"{late} min", "delay", f"{sched} now {now}"
-    if PACK:
-        for text, y, f in ((big, y0 + 66, 1), (word, y0 + 92, 1 if PACK[1].width(word) < 120 else 0)):
-            PACK[f].draw(img, text, 80, y, (0, 0, 0))
-        y = y0 + 118  # drawAlert(): the detail on one line, or two if too wide
-        if PACK[0].width(detail) <= width_for(y, 14):
-            PACK[0].draw(img, detail, 80, y, (0, 0, 0))
-        else:
-            mid = len(detail) / 2
-            sp = min((i for i, ch in enumerate(detail) if ch == " "), key=lambda i: abs(i - mid), default=None)
-            if sp is None:
-                PACK[0].draw(img, detail, 80, y, (0, 0, 0))
-            else:
-                PACK[0].draw(img, detail[:sp], 80, y - 6, (0, 0, 0))
-                PACK[0].draw(img, detail[sp + 1:], 80, y + 10, (0, 0, 0))
+    PACK[1].draw(img, big, 80, y0 + 66, (0, 0, 0))
+    if PACK[1].width(word) < width_for(y0 + 92, 22):
+        PACK[1].draw(img, word, 80, y0 + 92, (0, 0, 0))
     else:
-        draw_fit(img, big, 80, y0 + 66, 4, width_for(y0 + 66, 22), (0, 0, 0))
-        draw_fit(img, word, 80, y0 + 92, 4, width_for(y0 + 92, 22), (0, 0, 0))
-        draw_fit(img, detail, 80, y0 + 118, 2, width_for(y0 + 118, 14), (0, 0, 0))
+        draw_wrapped(img, word, y0 + 92, 15, 1)
+    one = PACK[0].width(detail) <= width_for(y0 + 118, 14)
+    draw_wrapped(img, detail, y0 + 118 if one else y0 + 112, 16, 2)
     return img
 
 
@@ -431,6 +453,18 @@ def main(out_dir, logo_png=None):
          "NJ Transit cancelled the 7:40:\nthe board shows the 8:10..."),
         (alert(cancelled="7:40", reason="equipment availability"), "...and says why"),
     ], out_dir / "round-delays.png", cols=3)
+    sheet([
+        (alert(note=("Part Suspended", "Victoria", "No service between Brixton and Victoria due to a signal failure"),
+               city="uk"), "London: TfL line status"),
+        (alert(note=("Buses", "Harlem line", "Buses replace trains between Southeast and Wassaic")),
+         "Metro-North alert\n(only at those stations)"),
+        (alert(note=("Delays", "Route 44", "Route 44 is experiencing delays of about 20 minutes due to traffic")),
+         "MBTA bus alert"),
+        (board(3, "9:19", "9:22", "Grand Central", track="3", status="boarding", arr="10:01", line=HUDSON),
+         "The railroad's own status\n(top: track 3, boarding)"),
+        (board(26, "9:27", "9:53", "Grand Central", live=False, old=True, arr="10:32", line=HUDSON),
+         "Timetable out of date\n(renewal failing)"),
+    ], out_dir / "round-status.png", cols=5)
     sheet([
         (board(12, "7:41", "7:53", "Penn Station", line=0x00985F, zone="EDT", stop="Woodmere", arr="8:31"), "LIRR, Woodmere\n(summer: EDT)"),
         (board(18, "8:02", "8:20", "South Station", line=0x80276C, stop="Needham Center", arr="8:57"), "MBTA, Needham Center"),

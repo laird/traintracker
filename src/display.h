@@ -3,6 +3,7 @@
 
 #include "departure.h"
 #include "fontpack.h"
+#include "service_notes.h"
 #include "netdata.h"
 #include "settings.h"
 #include "urgency.h"
@@ -24,6 +25,8 @@ struct BoardView {
   // A cancelled train you might have taken (it's no longer in `trains`), and why.
   const Departure* cancelled = nullptr;
   const char* cancelReason = "";
+  // The most important news about the line (delays, suspension, buses ...), or null.
+  const ServiceNote* note = nullptr;
 };
 
 void displayBegin();

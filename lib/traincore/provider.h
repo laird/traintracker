@@ -21,6 +21,7 @@
 #include "netdata.h"
 
 struct Cancellation;  // cancellations.h
+struct ServiceNote;   // service_notes.h
 
 struct City {
   const char* key;   // "nyc"
@@ -145,6 +146,13 @@ class Provider {
   // Trains the railroad has cancelled, from its service alerts (fetched with
   // the live data). The screen drops them, including ones only the timetable knows.
   virtual int cancellations(const Cancellation** out) const {
+    *out = nullptr;
+    return 0;
+  }
+  // Line-wide news for the rider's station and line (delays, suspensions,
+  // buses replacing trains), most important first, fetched with the live
+  // data. The screen shows the first one, alternating with the board.
+  virtual int serviceNotes(const ServiceNote** out) const {
     *out = nullptr;
     return 0;
   }

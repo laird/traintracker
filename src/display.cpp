@@ -4,6 +4,7 @@
 #include <TFT_eSPI.h>
 #include <qrcode.h>  // ESP-IDF's QR encoder (esp_qrcode_generate), part of the Arduino core
 #include <string.h>
+#include <strings.h>
 
 #include "config.h"
 #include "fontpack.h"
@@ -538,6 +539,16 @@ void describeTrip(const BoardView& v, const Departure& t, const char* prefix, ch
   snprintf(out, cap, "%s%s %s%s to %s%s", prefix, dep, v.stationName, route, destLong(v, t), arr);
 }
 
+// The railroad's own word for the train at your station, when it's worth
+// knowing in the last minutes: "boarding", "all aboard", "arriving", "at platform".
+const char* boardingWords(const char* status) {
+  if (!strcasecmp(status, "Now boarding") || !strcasecmp(status, "Boarding")) return "boarding";
+  if (!strcasecmp(status, "All aboard")) return "all aboard";
+  if (!strcasecmp(status, "Arriving") || !strcasecmp(status, "Approaching")) return "arriving";
+  if (!strcasecmp(status, "Arrived")) return "at platform";
+  return nullptr;
+}
+
 // The line's color: from the provider (online systems) or the timetable's line.
 uint32_t lineColor(const BoardView& v, const Departure& t) {
   if (t.color) return t.color;
@@ -571,11 +582,13 @@ void drawRoundBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
   gBadgeColor = lineColor(v, shown);
   fmtClock(v.now, clock, sizeof clock, false, true);
   int n = snprintf(buf, sizeof buf, gBadgeColor ? "%c %s" : "%.0s%s", kBadge, clock);
+  const char* status = t.live ? boardingWords(t.status) : nullptr;
   if (!v.wifiOk) snprintf(buf + n, sizeof buf - n, "  no Wi-Fi");
   else if (t.live && t.bus()) snprintf(buf + n, sizeof buf - n, "  BUS");
   else if (isLate(t, v.settings->timing)) snprintf(buf + n, sizeof buf - n, "  +%d late", t.lateMinutes());
-  else if (t.live && t.track[0]) snprintf(buf + n, sizeof buf - n, "  %s %s", v.trackWord, t.track);
-  else if (!v.live) snprintf(buf + n, sizeof buf - n, "  timetable");
+  else if (t.live && t.track[0]) snprintf(buf + n, sizeof buf - n, "  %s %s%s%s", v.trackWord, t.track, status ? " " : "", status ? status : "");
+  else if (status) snprintf(buf + n, sizeof buf - n, "  %s", status);
+  else if (!v.live) snprintf(buf + n, sizeof buf - n, v.pastEnd ? "  old timetable" : "  timetable");
   // Its arc: just wide enough (at least 10 o'clock to 2), centered at 12.
   float half = rimTextWidth(buf) / kRimR * 90 / (float)M_PI + 2;
   if (half < 30) half = 30;
@@ -667,7 +680,9 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
     d.drawString(buf, 6, fy, 2);
   }
   const char* src = !v.wifiOk ? "NO WIFI" : v.live ? "LIVE" : v.pastEnd ? "SCHED*" : "SCHED";
-  if (t.live && t.track[0]) snprintf(buf, sizeof buf, "%s %s  %s", v.trackWord, t.track, src);
+  const char* st = t.live ? boardingWords(t.status) : nullptr;
+  if (t.live && t.track[0]) snprintf(buf, sizeof buf, "%s %s%s%s  %s", v.trackWord, t.track, st ? " " : "", st ? st : "", src);
+  else if (st) snprintf(buf, sizeof buf, "%s  %s", st, src);
   else snprintf(buf, sizeof buf, "%s", src);
   d.setTextDatum(MR_DATUM);
   d.drawString(buf, W - 6, fy, 2);
@@ -677,64 +692,112 @@ void drawRectBoard(const BoardView& v, uint16_t bg, uint16_t fg, int whole) {
 // The alert that alternates with the board while the train is late or a bus
 // replaces it: a warning sign and what's wrong, black on yellow, e.g.
 //   /!\   5 min   delay   9:22 now 9:27
+// Word-wrap text into up to maxLines lines, each at most widthFor(its row)
+// wide in the rim font; the last line ends in "..." if the text doesn't fit.
+// Drawn centered from y, lineH apart. Returns the lines used.
+int drawWrapped(const char* text, int cx, int y, int lineH, int maxLines, uint16_t fg, uint16_t bg) {
+  const char* p = text;
+  int used = 0;
+  for (int i = 0; i < maxLines && *p; i++) {
+    while (*p == ' ') p++;
+    int maxW = widthFor(y + i * lineH, 14);
+    char line[64];
+    size_t len = 0, fit = 0;
+    // Grow word by word while it fits.
+    while (true) {
+      size_t next = len;
+      while (p[next] == ' ') next++;
+      while (p[next] && p[next] != ' ') next++;
+      if (next >= sizeof line - 4) break;
+      memcpy(line, p, next);
+      line[next] = 0;
+      if (cityTextWidth(line, kFontRim, 2) > maxW && fit) break;
+      fit = len = next;
+      if (!p[next]) break;
+    }
+    if (!fit) {  // a single word too long: cut it
+      fit = strlen(p) < sizeof line - 4 ? strlen(p) : sizeof line - 4;
+    }
+    memcpy(line, p, fit);
+    line[fit] = 0;
+    p += fit;
+    while (*p == ' ') p++;
+    if (i == maxLines - 1 && *p) {  // more than fits: end with "..."
+      while (strlen(line) && cityTextWidth((String(line) + "...").c_str(), kFontRim, 2) > maxW) {
+        char* sp = strrchr(line, ' ');
+        if (!sp) break;
+        *sp = 0;
+      }
+      strncat(line, "...", sizeof line - strlen(line) - 1);
+    }
+    drawCityText(line, kFontRim, 2, cx, y + i * lineH, fg, bg);
+    used++;
+  }
+  return used;
+}
+
+// The alert that alternates with the board, black on yellow with a warning
+// sign, for the most important of: a cancelled train you might have taken;
+// the next train being late or replaced by a bus; news about the line.
+//   /!\   Cancelled  the 7:40  equipment availability
+//   /!\   5 min  delay  9:22 now 9:27
+//   /!\   Buses  Harlem line  Buses replace trains between Southeast and Wassaic
 void drawAlert(const BoardView& v) {
   TFT_eSPI& d = g();
-  const Departure& t = v.count ? v.trains[0] : *v.cancelled;
   const int W = d.width(), H = d.height(), cx = W / 2, y0 = (H - 135) / 2;
   d.fillScreen(kYellow);
+  bool trainTrouble = v.count && disrupted(v.trains[0], v.settings->timing);
+  if (!v.cancelled && !trainTrouble && v.note) {
+    // News about the line: a small sign, then the system's own words over 4 lines.
+    d.fillTriangle(cx, y0 + 2, cx - 13, y0 + 25, cx + 13, y0 + 25, TFT_BLACK);
+    d.fillRect(cx - 1, y0 + 9, 3, 9, kYellow);
+    d.fillRect(cx - 1, y0 + 20, 3, 3, kYellow);
+    FontRole tr = cityTextWidth(v.note->title, kFontText, 4) <= widthFor(y0 + 42, 22) ? kFontText : kFontRim;
+    drawCityText(v.note->title, tr, tr == kFontText ? 4 : 2, cx, y0 + 42, TFT_BLACK, kYellow);
+    drawWrapped(v.note->line, cx, y0 + 63, 15, 1, TFT_BLACK, kYellow);
+    drawWrapped(v.note->text, cx, y0 + 81, 15, 4, TFT_BLACK, kYellow);
+    return;
+  }
   // Warning sign: black triangle, yellow "!".
   d.fillTriangle(cx, y0 + 6, cx - 24, y0 + 47, cx + 24, y0 + 47, TFT_BLACK);
   drawCityText("!", kFontText, 4, cx, y0 + 34, kYellow, TFT_BLACK);
 
-  char big[16], word[24], detail[64], sched[16], now[16];
-  fmtClock((time_t)t.dep, now, sizeof now, false);
+  char big[24], word[32], detail[128], sched[16], now[16];
   if (v.cancelled) {  // cancellations come first: the train you'd catch isn't coming
     char when[16];
     fmtClock((time_t)v.cancelled->dep, when, sizeof when, false);
     snprintf(big, sizeof big, "Cancelled");
     snprintf(word, sizeof word, "the %s", when);
     snprintf(detail, sizeof detail, "%s", v.cancelReason[0] ? v.cancelReason : destName(*v.cancelled));
-  } else if (t.bus()) {
+  } else if (trainTrouble && v.trains[0].bus()) {
+    const Departure& t = v.trains[0];
+    fmtClock((time_t)t.dep, now, sizeof now, false);
     snprintf(big, sizeof big, "Bus");
     snprintf(word, sizeof word, "replaces train");
     snprintf(detail, sizeof detail, "the %s to %s", now, destName(t));
-  } else {
+  } else if (trainTrouble) {
+    const Departure& t = v.trains[0];
+    fmtClock((time_t)t.dep, now, sizeof now, false);
     fmtClock((time_t)(t.dep - t.delaySec), sched, sizeof sched, false);
     snprintf(big, sizeof big, "%d min", t.lateMinutes());
     snprintf(word, sizeof word, "delay");
     snprintf(detail, sizeof detail, "%s now %s", sched, now);
-  }
-  d.setTextColor(TFT_BLACK, kYellow);
-  d.setTextDatum(MC_DATUM);
-  if (gPack) {  // the city's fonts; a word too long for the big one gets the small one
-    drawCityText(big, kFontText, 4, cx, y0 + 66, TFT_BLACK, kYellow);
-    FontRole wr = cityTextWidth(word, kFontText, 4) < widthFor(y0 + 92, 22) ? kFontText : kFontRim;
-    drawCityText(word, wr, 4, cx, y0 + 92, TFT_BLACK, kYellow);
-    // The detail (a reason like "equipment availability") in one line, or
-    // two if it's too wide for the bottom of the screen.
-    int y = y0 + 118;
-    if (cityTextWidth(detail, kFontRim, 2) <= widthFor(y, 14)) {
-      drawCityText(detail, kFontRim, 2, cx, y, TFT_BLACK, kYellow);
-    } else {
-      char* mid = detail + strlen(detail) / 2;
-      char* sp = nullptr;
-      for (char* p = detail; *p; p++)
-        if (*p == ' ' && (!sp || abs((int)(p - mid)) < abs((int)(sp - mid)))) sp = p;
-      if (sp) *sp = 0;
-      drawCityText(detail, kFontRim, 2, cx, y - 6, TFT_BLACK, kYellow);
-      if (sp) drawCityText(sp + 1, kFontRim, 2, cx, y + 10, TFT_BLACK, kYellow);
-    }
+  } else {
     return;
   }
-  drawFit(big, cx, y0 + 66, 4, widthFor(y0 + 66, 22));
-  drawFit(word, cx, y0 + 92, 4, widthFor(y0 + 92, 22));
-  drawFit(detail, cx, y0 + 118, 2, widthFor(y0 + 118, 14));
+  drawCityText(big, kFontText, 4, cx, y0 + 66, TFT_BLACK, kYellow);
+  // A word too long for the big font gets the small one.
+  if (cityTextWidth(word, kFontText, 4) < widthFor(y0 + 92, 22)) drawCityText(word, kFontText, 4, cx, y0 + 92, TFT_BLACK, kYellow);
+  else drawWrapped(word, cx, y0 + 92, 15, 1, TFT_BLACK, kYellow);
+  // The detail (a reason like "equipment availability") in one or two lines.
+  drawWrapped(detail, cx, cityTextWidth(detail, kFontRim, 2) <= widthFor(y0 + 118, 14) ? y0 + 118 : y0 + 112, 16, 2,
+              TFT_BLACK, kYellow);
 }
 
 }  // namespace
 
 bool boardHasAlert(const BoardView& v) {
-  return v.cancelled || (v.count > 0 && disrupted(v.trains[0], v.settings->timing));
+  return v.cancelled || v.note || (v.count > 0 && disrupted(v.trains[0], v.settings->timing));
 }
 
 void displaySetClock24(bool on) { gClock24 = on; }
@@ -842,7 +905,7 @@ void displayBoard(const BoardView& v) {
   resetMarquees();
   gEdgeInset = 0;
   if (v.count == 0) {
-    if (v.alert && v.cancelled) {  // the only train left was cancelled: say so, in turn
+    if (v.alert && (v.cancelled || v.note)) {  // no train left, but news: say it, in turn
       drawAlert(v);
       present();
       return;

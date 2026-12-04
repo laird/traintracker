@@ -1,6 +1,7 @@
 // London (TfL) provider: stop search, platform/stop options, arrivals.
 #include "../helpers/helpers.h"
 #include "../helpers/provider_checks.h"
+#include "service_notes.h"
 
 
 void test_provider_tfl_search_and_options() {
@@ -151,6 +152,46 @@ void test_tfl_live_all_platforms() {
   }
 }
 
+
+int tflParseLineStatus(ByteSource& body, ServiceNote* out, int cap);
+
+// TfL's line status: recorded at night (every line "Service Closed"), and a
+// day with trouble on one line.
+void test_tfl_line_status() {
+  ServiceNote list[4];
+  std::vector<uint8_t> night = readFile("test/data/tfl_status.json");
+  MemorySource src(night.data(), night.size());
+  // 19 lines closed, two different reasons: duplicates merged.
+  TEST_ASSERT_EQUAL(2, tflParseLineStatus(src, list, 4));
+  TEST_ASSERT_EQUAL_STRING("Service Closed", list[0].title);
+  const char* day = R"([
+    {"id":"victoria","name":"Victoria","modeName":"tube","lineStatuses":[{"statusSeverity":3,
+      "statusSeverityDescription":"Part Suspended","reason":"Victoria Line: No service between Brixton and Victoria due to a signal failure. Tickets accepted on buses."}]},
+    {"id":"central","name":"Central","modeName":"tube","lineStatuses":[{"statusSeverity":10,"statusSeverityDescription":"Good Service"}]},
+    {"id":"73","name":"73","modeName":"bus","lineStatuses":[{"statusSeverity":9,"statusSeverityDescription":"Minor Delays","reason":"Route 73: delays due to roadworks."}]}])";
+  MemorySource src2((const uint8_t*)day, strlen(day));
+  TEST_ASSERT_EQUAL(2, tflParseLineStatus(src2, list, 4));
+  TEST_ASSERT_EQUAL_STRING("Part Suspended", list[0].title);  // most important first
+  TEST_ASSERT_EQUAL_STRING("Victoria", list[0].line);
+  TEST_ASSERT_NOT_NULL(strstr(list[0].text, "No service between Brixton and Victoria"));  // "Victoria Line: " dropped
+  TEST_ASSERT_EQUAL_STRING("Minor Delays", list[1].title);
+  TEST_ASSERT_EQUAL_STRING("Bus 73", list[1].line);
+
+  // Live: the status of the lines seen in the arrivals is asked for.
+  Provider& p = *providerByKey("tfl");
+  p.forget();
+  MockFetcher f;
+  f.on("/Arrivals", readFile("test/data/tfl_arr_oxc.json"));
+  f.on("/Status", text(day));
+  Departure out[8];
+  int n = 0;
+  p.live(query("tfl", "940GZZLUOXC", "victoria"), CredValues(), f, 0, out, &n, 8);
+  TEST_ASSERT_EQUAL(1, f.count("/Line/victoria/Status"));
+  const ServiceNote* got;
+  TEST_ASSERT_EQUAL(2, p.serviceNotes(&got));
+  p.forget();
+}
+
 void setUp() {}
 void tearDown() {}
 
@@ -162,5 +203,6 @@ int main() {
   RUN_TEST(test_tfl_single_stop_and_hub);
   RUN_TEST(test_tfl_errors_and_key);
   RUN_TEST(test_tfl_live_all_platforms);
+  RUN_TEST(test_tfl_line_status);
   return UNITY_END();
 }

@@ -66,6 +66,15 @@ Some rules to follow:
   live data works with the values given.
 * **Platform wording:** override `trackWord()` if platforms are called
   something other than "Trk", for example `"Plat"` or `"Quai"`.
+* **Status the screen can show:** set `Departure::status` to the system's
+  own word at the stop ("Now boarding", "Arriving": shown in the last
+  minutes), and `Departure::cancelled` for a cancelled train (keep it in the
+  list: the screen says it's cancelled, then drops it).
+* **Line news:** override `serviceNotes()` with the delays, suspensions or
+  replacement buses that concern the rider's stop and line. Fetch them with
+  the live data every few minutes; `service_notes.h` turns an alert's words
+  into a title and keeps the list (see `tfl.cpp` for line status,
+  `mbta_local.cpp` for an alerts API, `rail.cpp` for GTFS-realtime alerts).
 * **Line colors:** keep the city's table of line colors in your provider,
   as `tfl.cpp` and `mbta_local.cpp` do. Set `Departure::color` from it: the
   round screen shows a dot in that color. Railroads get theirs from GTFS

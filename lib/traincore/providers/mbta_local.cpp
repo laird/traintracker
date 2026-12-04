@@ -1,6 +1,7 @@
 // MBTA bus, subway and light rail (Boston), via the V3 API. Too many stops to
 // store (~8,000), so the setup page searches by route ("1", "SL1", "Red",
 // "Green-B") and the device lists that route's stops in each direction.
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -8,6 +9,7 @@
 #include "../mbta_v3.h"
 #include "json_source.h"
 #include "providers.h"
+#include "../service_notes.h"
 
 namespace {
 const char* kApi = "https://api-v3.mbta.com";
@@ -138,10 +140,40 @@ class MbtaLocal : public Provider {
       return m.ok;
     });
     if (status != 200 && !res.error) res.error = status < 0 ? "network error" : "HTTP error";
+    if (q.route[0] && notes_.due(300)) updateNotes(q, c, f);
     return res;
   }
+  int serviceNotes(const ServiceNote** out) const override { return notes_.get(out); }
+  void forget() override { notes_ = NoteList(); }
 
  private:
+  // The MBTA's alerts for this route at this stop, every 5 minutes.
+  void updateNotes(const Query& q, const CredValues& c, Fetcher& f) {
+    notes_.fetchedAt = providerNow();
+    char line[28];
+    const char* r = q.route;
+    if (isdigit((unsigned char)r[0])) snprintf(line, sizeof line, "Route %s", r);
+    else if (!strncmp(r, "Green-", 6)) snprintf(line, sizeof line, "Green Line %s", r + 6);
+    else if (!strcmp(r, "Red") || !strcmp(r, "Orange") || !strcmp(r, "Blue") || !strcmp(r, "Green") ||
+             !strcmp(r, "Mattapan"))
+      snprintf(line, sizeof line, "%s Line", r);
+    else snprintf(line, sizeof line, "%s", r);
+    HttpRequest req = request(c);
+    if (!mbtaAlertsUrl(q.route, req.url, sizeof req.url)) return;
+    ServiceNote list[NoteList::kCap];
+    const char* err = nullptr;
+    int got = -1;
+    f.fetch(req, [&](ByteSource& body, int) {
+      got = parseMbtaAlerts(body, q.route, q.stop, line, list, NoteList::kCap, &err);
+      return got >= 0;
+    });
+    if (got < 0) return;
+    memcpy(notes_.list, list, sizeof list);
+    notes_.n = got;
+    notes_.goodAt = providerNow();
+  }
+  NoteList notes_;
+
   // The MBTA's line colors, shown as a dot before the trip: Departure::kHasColor | 0xRRGGBB.
   static uint32_t routeColor(const char* id) {
     if (!id || !*id) return 0;

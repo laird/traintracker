@@ -31,5 +31,16 @@ MbtaResult parseMbtaPredictions(ByteSource& src, const Resolved& q, int64_t notB
 MbtaResult parseMbtaPredictions(ByteSource& src, const NetData* net, int line, int wantDirection, int64_t notBefore,
                                 Departure* out, int* n, int cap);
 
+// Service alerts for the rider's routes and stop: GET alerts?filter[route]=...
+// &filter[datetime]=NOW. routes: comma-separated route ids ("CR-Worcester",
+// "Red", "1"). Builds the URL; false if it doesn't fit.
+bool mbtaAlertsUrl(const char* routes, char* out, size_t cap);
+struct ServiceNote;
+// The alerts that concern these routes at this stop (or the whole route), as
+// notes, most important first. `line`: what to call it on screen ("Red Line",
+// "Worcester line"). Returns how many, or -1 (and *error) for a bad reply.
+int parseMbtaAlerts(ByteSource& src, const char* routes, const char* stop, const char* line, ServiceNote* out,
+                    int cap, const char** error);
+
 // "2026-11-29T09:53:00-05:00" -> unix time; 0 if it can't be parsed.
 int64_t parseIso8601(const char* s);

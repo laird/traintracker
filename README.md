@@ -51,9 +51,12 @@ The time and the train are written around the edge of the screen:
 * **Top edge:** a dot in the **line's color** (Hudson green, Victoria light
   blue, London bus red...), the time with its zone (`9:14 EST`, `16:01 GMT`),
   then what's worth knowing:
-  * the **track or platform** once announced (`Trk 2`, `Plat 6`);
+  * the **track or platform** once announced (`Trk 2`, `Plat 6`), with the
+    railroad's own word in the last minutes: `boarding`, `all aboard`,
+    `arriving`, `at platform`;
   * **`+5 late`**, or **`BUS`** when a bus replaces the train;
-  * **`timetable`** when live data is unavailable, or **`no Wi-Fi`**.
+  * **`timetable`** when live data is unavailable (`old timetable` if it
+    has run out and can't be renewed), or **`no Wi-Fi`**.
 * **Middle:** whole minutes until it leaves (`h:mm`, slightly smaller, when 100+ minutes away),
   and what to do.
 * **Bottom edge:** the trip, e.g. **`16:02 Stoke Newington to Liverpool Street 16:27`**:
@@ -76,9 +79,30 @@ down.
 
 ![Two trains close together](docs/round-two-trains.png)
 
-### Delays and replacement buses
+### Delays, cancellations and line news
 
 Live data gives each train's expected time and its status at your station.
+When something is wrong, the board **alternates** with a black-on-yellow
+alert (4 seconds board, 2.5 seconds alert), most important first:
+1. a **cancelled** train you might have taken (`Cancelled · the 7:40 ·
+   equipment availability`), from any railroad's live data or NJ Transit's
+   alerts;
+2. the next train **late** or replaced by a **bus**;
+3. **news about your line**, in the transit system's own words: delays,
+   suspensions, buses replacing trains, stations skipped or closed.
+
+![Line news and the railroads' own status](docs/round-status.png)
+
+| System | Where line news comes from | Shown for |
+|---|---|---|
+| Metro-North, LIRR | the MTA's GTFS-realtime alerts feeds | your line; alerts naming stations only at those stations |
+| NJ Transit | its alerts (with your login) | your line |
+| MBTA | the V3 API's alerts (effect: suspension, shuttle, delay ...) | your line or route; closures only at that stop |
+| London | TfL's line status ("Minor Delays", "Part Suspended" ...) | the lines at your stop |
+
+Left out on purpose: elevators, parking, extra trains, holiday schedules
+(already in the timetable), and alerts about one late train (its own delay
+is shown).
 
 * **Late trains:** the countdown and the color always use the *expected*
   time, so "Go now" stays right. When a train is 2 or more minutes late, the
@@ -363,13 +387,19 @@ page from your home network. Pick your station there.
   so several in one home don't clash; short-press BOOT to see yours. The
   tracker announces itself with zeroconf (mDNS/Bonjour), so it also appears
   in browsers and apps that list local services. The IP address works too.
-* **Short-press BOOT:** shows the stop, line, system, the settings address
+* **Short-press BOOT:** shows the stop, line, whether live data is working
+  ("Metro-North live 9:14", or why not: "No live data: login refused"),
+  the settings address
   and the IP address for a few seconds.
 * **Hold BOOT for 2 seconds:** brings back the setup codes, for example to
   move the tracker to a new Wi-Fi.
 * **If your Wi-Fi is down for 30 seconds**, the setup codes come back by
   themselves. While nobody is using them, the tracker retries your Wi-Fi
   every 3 minutes.
+
+The settings page also says whether live data is working ("Live data:
+updated 9:14 PM"), or since when and why not ("unavailable since 8:50 PM
+(no connection): showing the timetable").
 
 Settings live in flash and survive power cuts and firmware updates.
 

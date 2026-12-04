@@ -73,10 +73,34 @@ DeviceFetcher& deviceFetcher() {
   return f;
 }
 
+namespace {
+LiveHealth gHealth;
+void failed(const char* error) {
+  if (!gHealth.failingSince) gHealth.failingSince = time(nullptr);
+  snprintf(gHealth.error, sizeof gHealth.error, "%s", error ? error : "failed");
+}
+}  // namespace
+
+const LiveHealth& liveHealth() { return gHealth; }
+
+const char* liveErrorWords(const char* e) {
+  if (!e || !*e) return "";
+  if (!strcmp(e, "network error") || !strcmp(e, "offline")) return "no connection";
+  if (!strcmp(e, "login refused") || !strcmp(e, "unknown user ID") || !strcmp(e, "login missing"))
+    return "login refused";
+  if (!strcmp(e, "login wait") || !strcmp(e, "login limit") || !strcmp(e, "daily limit") ||
+      !strcmp(e, "token expired"))
+    return "waiting to log in";
+  if (!strcmp(e, "no login")) return "no login entered";
+  if (!strcmp(e, "bad station") || !strcmp(e, "no stop")) return "stop not found";
+  return "server trouble";
+}
+
 bool fetchLive(const Settings& s, LiveData& live) {
   Provider* p = providerByKey(s.query.agency);
   if (!p) {
     snprintf(live.error, sizeof live.error, "no provider");
+    failed("no stop");
     return false;
   }
   Departure fresh[LiveData::kCap];
@@ -88,6 +112,7 @@ bool fetchLive(const Settings& s, LiveData& live) {
                 (unsigned long)(millis() - t0), r.seen, n, r.error ? ": " : "", r.error ? r.error : "");
   if (!r.ok) {
     snprintf(live.error, sizeof live.error, "%s", r.error ? r.error : "failed");
+    failed(r.error);
     return false;
   }
   // No NTP yet? A feed's own timestamp is good to a few seconds.
@@ -100,5 +125,8 @@ bool fetchLive(const Settings& s, LiveData& live) {
   live.count = n;
   live.fetchedAt = time(nullptr);
   live.error[0] = 0;
+  gHealth.updated = live.fetchedAt;
+  gHealth.failingSince = 0;
+  gHealth.error[0] = 0;
   return true;
 }

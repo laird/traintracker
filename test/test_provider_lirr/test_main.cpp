@@ -1,6 +1,7 @@
 // LIRR provider: MTA GTFS-realtime (with direction_id), timetable search.
 #include "../helpers/helpers.h"
 #include "../helpers/provider_checks.h"
+#include "service_notes.h"
 
 
 void checkAllStations(const char* agency, const char* path, int minMatched) {
@@ -63,6 +64,32 @@ void test_lirr_schedule() {
   checkSchedule("lirr", "217", "7", false, "Far Rockaway");
 }
 
+
+static time_t gClock = 1796440000;  // 2026-12-04 21:26 EST, during the Kew Gardens work
+static time_t lirrClock() { return gClock; }
+
+void test_lirr_service_notes() {
+  setProviderClock(lirrClock);
+  Provider& p = *providerByKey("lirr");
+  p.forget();
+  MockFetcher f;
+  f.on("gtfs-lirr", readFile("test/data/lirr.pb"));
+  f.on("lirr-alerts", readFile("test/data/lirr_alerts.pb"));
+  Departure out[4];
+  int n = 0;
+  p.live(query("lirr", "107", "", true), CredValues(), f, 0, out, &n, 4);
+  const ServiceNote* list;
+  TEST_ASSERT_EQUAL(1, p.serviceNotes(&list));
+  TEST_ASSERT_EQUAL_STRING("Suspended", list[0].title);  // "No westbound service at Kew Gardens and Forest Hills; ..."
+  TEST_ASSERT_NOT_NULL(strstr(list[0].text, "Kew Gardens"));
+  // One train running late ("The 9:15pm train from Penn Station ... is operating 10-15 minutes late"):
+  // not a note; the live data shows that train's delay.
+  ServiceNote x;
+  TEST_ASSERT_FALSE(noteFromText("The 9:15pm train from Penn Station to Huntington is operating 10-15 minutes late", &x));
+  setProviderClock(nullptr);
+  p.forget();
+}
+
 void setUp() {}
 void tearDown() {}
 
@@ -74,5 +101,6 @@ int main() {
   RUN_TEST(test_lirr_search_and_directions);
   RUN_TEST(test_lirr_live_errors);
   RUN_TEST(test_lirr_schedule);
+  RUN_TEST(test_lirr_service_notes);
   return UNITY_END();
 }

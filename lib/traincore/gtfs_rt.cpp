@@ -280,7 +280,7 @@ bool tripInbound(const TripState& t, const NetData& net, int o, int next, int la
 
 // Does the trip leave the query's station, on its line, in its direction?
 bool matchTrip(const TripState& t, const Resolved& q, Departure* d) {
-  if (t.canceled || (q.line >= 0 && t.line != q.line)) return false;
+  if (q.line >= 0 && t.line != q.line) return false;
   int o = -1;
   for (int i = 0; i < t.numStops; i++)
     if (t.stops[i].station == q.station) { o = i; break; }
@@ -294,8 +294,8 @@ bool matchTrip(const TripState& t, const Resolved& q, Departure* d) {
     if (ti > t.stops[last].time) last = i;
   }
   if (next < 0) return false;  // the train ends here
-  // Already gone, or called off, according to the railroad's own status.
-  if (!strcmp(t.originStatus, "Departed") || !strncmp(t.originStatus, "Cancel", 6)) return false;
+  // Already gone, according to the railroad's own status.
+  if (!strcmp(t.originStatus, "Departed")) return false;
   if (tripInbound(t, *q.net, o, next, last) != q.inbound) return false;
   d->dep = t.stops[o].time;
   d->arr = t.stops[last].arrival;
@@ -307,6 +307,8 @@ bool matchTrip(const TripState& t, const Resolved& q, Departure* d) {
   d->delaySec = t.originDelay;
   memcpy(d->track, t.originTrack, sizeof d->track);
   memcpy(d->status, t.originStatus, sizeof d->status);
+  // Called off (the trip, or by its status): kept, marked, for the screen to explain.
+  d->cancelled = t.canceled || !strncmp(t.originStatus, "Cancel", 6);
   return true;
 }
 
@@ -417,21 +419,37 @@ bool parseAlert(Reader& r, uint32_t end, GtfsAlert* a) {
       ok = r.length(end, &sub);
       uint32_t pf, pw;
       uint64_t v;
+      int64_t period[2] = {0, 0};
       while (ok && r.key(sub, &pf, &pw)) {
         if ((pf == 1 || pf == 2) && pw == kWireVarint) {
           ok = r.varint(&v);
-          if (ok && !havePeriod) (pf == 1 ? a->start : a->end) = (int64_t)v;
+          if (ok) period[pf - 1] = (int64_t)v;
         } else {
           ok = r.skip(pw, sub);
         }
       }
+      if (!havePeriod) a->start = period[0], a->end = period[1];
+      if (a->numPeriods < 6) a->periods[a->numPeriods][0] = period[0], a->periods[a->numPeriods++][1] = period[1];
       havePeriod = true;
     } else if (f == 5 && w == kWireLen) {
       ok = r.length(end, &sub);
       uint32_t ef, ew;
       while (ok && r.key(sub, &ef, &ew)) {
-        if (ef == 2 && ew == kWireLen && a->numRoutes < 4) ok = r.string(sub, a->routes[a->numRoutes++], sizeof a->routes[0]);
-        else ok = r.skip(ew, sub);
+        if (ef == 2 && ew == kWireLen && a->numRoutes < 4) {
+          char id[24];
+          ok = r.string(sub, id, sizeof id);
+          bool dup = false;
+          for (int i = 0; i < a->numRoutes; i++) dup |= !strcmp(a->routes[i], id);
+          if (ok && !dup) memcpy(a->routes[a->numRoutes++], id, sizeof id);
+        } else if (ef == 5 && ew == kWireLen && a->numStops < 6) {
+          char id[24];
+          ok = r.string(sub, id, sizeof id);
+          bool dup = false;
+          for (int i = 0; i < a->numStops; i++) dup |= !strcmp(a->stops[i], id);
+          if (ok && !dup) memcpy(a->stops[a->numStops++], id, sizeof id);
+        } else {
+          ok = r.skip(ew, sub);
+        }
       }
     } else if (f == 7 && w == kWireVarint) {
       uint64_t v;

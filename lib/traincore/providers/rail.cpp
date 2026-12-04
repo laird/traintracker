@@ -11,6 +11,7 @@
 #include "../njt.h"
 #include "../njt_api.h"
 #include "../cancellations.h"
+#include "../service_notes.h"
 #include "providers.h"
 
 namespace {
@@ -132,18 +133,90 @@ LiveResult fetchGtfsRt(Fetcher& f, HttpRequest& req, const Query& q, int64_t not
   return res;
 }
 
+// What a note is about, for the screen: the rider's line ("Harlem line"), or
+// the alert's own line through the station, or the railroad.
+void noteLine(const GtfsAlert& a, const Resolved& r, ServiceNote* n) {
+  const NetData& net = *r.net;
+  int line = r.line;
+  for (int i = 0; i < a.numRoutes && line < 0; i++) {
+    int l = lineIndex(net, a.routes[i]);
+    if (l >= 0 && ((net.stations[r.station].lines >> l) & 1)) line = l;
+  }
+  if (line >= 0) snprintf(n->line, sizeof n->line, "%s line", net.lines[line].name);
+  else snprintf(n->line, sizeof n->line, "%s", net.name);
+}
+
+// GTFS-realtime alerts -> the notes for r (active now). Optionally also the
+// cancellations they describe (NJ Transit).
+bool notesFromGtfsAlerts(ByteSource& body, int length, const Resolved& r, NoteList* notes, Cancellation* cancels,
+                         int* numCancels, int cancelCap) {
+  struct Ctx {
+    const Resolved* r;
+    int64_t now;
+    ServiceNote list[NoteList::kCap];
+    int n;
+    Cancellation* cancels;
+    int* numCancels;
+    int cancelCap;
+  };
+  static Ctx ctx;
+  ctx.r = &r;
+  ctx.now = providerNow();
+  ctx.n = 0;
+  ctx.cancels = cancels;
+  ctx.numCancels = numCancels;
+  ctx.cancelCap = cancelCap;
+  if (numCancels) *numCancels = 0;
+  const char* err = nullptr;
+  bool ok = parseGtfsRtAlerts(body, length > 0 ? (uint32_t)length : 0, [](const GtfsAlert& a, void* p) {
+    Ctx& x = *(Ctx*)p;
+    if (x.cancels && *x.numCancels < x.cancelCap && parseCancellation(a, *x.r->net, &x.cancels[*x.numCancels])) {
+      (*x.numCancels)++;
+      return;
+    }
+    ServiceNote n;
+    if (!a.activeAt(x.now) || !alertConcerns(a, *x.r)) return;
+    if (!noteFromText(a.header[0] ? a.header : a.description, &n)) return;
+    noteLine(a, *x.r, &n);
+    addNote(x.list, &x.n, NoteList::kCap, n);
+  }, &ctx, &err);
+  if (!ok) return false;
+  memcpy(notes->list, ctx.list, sizeof ctx.list);
+  notes->n = ctx.n;
+  notes->goodAt = providerNow();
+  return true;
+}
+
 class MtaRail : public TimetableRail {
  public:
-  MtaRail(const char* key, const char* name, const char* url) : TimetableRail(key, "nyc", name), url_(url) {}
+  MtaRail(const char* key, const char* name, const char* url, const char* alertsUrl)
+      : TimetableRail(key, "nyc", name), url_(url), alertsUrl_(alertsUrl) {}
   LiveResult live(const Query& q, const CredValues&, Fetcher& f, int64_t notBefore, Departure* out, int* n,
                   int cap) override {
     HttpRequest req;
     snprintf(req.url, sizeof req.url, "%s", url_);
-    return fetchGtfsRt(f, req, q, notBefore, out, n, cap);
+    LiveResult res = fetchGtfsRt(f, req, q, notBefore, out, n, cap);
+    // The MTA's service alerts for this railroad, every 3 minutes: delays,
+    // buses replacing trains, skipped stations ...
+    if (notes_.due(180)) {
+      notes_.fetchedAt = providerNow();
+      Resolved r = resolve(q);
+      HttpRequest a;
+      snprintf(a.url, sizeof a.url, "%s", alertsUrl_);
+      if (r.ok())
+        f.fetch(a, [&](ByteSource& body, int length) {
+          return notesFromGtfsAlerts(body, length, r, &notes_, nullptr, nullptr, 0);
+        });
+    }
+    return res;
   }
+  int serviceNotes(const ServiceNote** out) const override { return notes_.get(out); }
+  void forget() override { notes_ = NoteList(); }
 
  private:
   const char* url_;
+  const char* alertsUrl_;
+  NoteList notes_;
 };
 
 // NJ Transit: each user's own RailData login (their terms forbid sharing one).
@@ -185,7 +258,7 @@ class NjTransit : public TimetableRail {
     }, &err);
     if (!res.ok && err) res.error = err;
     else if (!res.ok && !res.error) res.error = "HTTP error";
-    if (res.ok) updateCancellations(c, f);
+    if (res.ok) updateCancellations(q, c, f);
     return res;
   }
 
@@ -194,10 +267,13 @@ class NjTransit : public TimetableRail {
     return numCancelled_;
   }
 
+  int serviceNotes(const ServiceNote** out) const override { return notes_.get(out); }
+
   void forget() override {
     gtfs_.forget();
     numCancelled_ = 0;
     alertsAt_ = 0;
+    notes_ = NoteList();
   }
   bool canCheckLogin() const override { return true; }
 
@@ -265,37 +341,31 @@ class NjTransit : public TimetableRail {
 
  private:
   // NJ Transit's alerts, every 2 minutes (they aren't rate limited): the
-  // cancelled trains they describe, placed on the timetable.
-  void updateCancellations(const CredValues& c, Fetcher& f) {
+  // cancelled trains they describe, placed on the timetable, and line-wide
+  // news (delays, buses ...) for the rider's line.
+  void updateCancellations(const Query& q, const CredValues& c, Fetcher& f) {
     time_t now = providerNow();
     if (alertsAt_ && now - alertsAt_ < 120) return;
     alertsAt_ = now;
-    const NetData* net = agencyByKey(key());
-    if (!net) return;
-    struct Ctx {
-      const NetData* net;
-      Cancellation list[kMaxCancelled];
-      int n;
-    };
-    static Ctx ctx;
-    ctx.net = net;
-    ctx.n = 0;
+    notes_.fetchedAt = now;
+    Resolved r = resolve(q);
+    if (!r.ok()) return;
+    static Cancellation list[kMaxCancelled];
+    int n = 0;
     bool ok = false;
     const char* err = nullptr;
     gtfs_.call("getAlerts", nullptr, 0, c, f, [&](ByteSource& body, int length) {
-      ok = parseGtfsRtAlerts(body, length > 0 ? (uint32_t)length : 0, [](const GtfsAlert& a, void* p) {
-        Ctx& x = *(Ctx*)p;
-        if (x.n < kMaxCancelled && parseCancellation(a, *x.net, &x.list[x.n])) x.n++;
-      }, &ctx, &err);
+      ok = notesFromGtfsAlerts(body, length, r, &notes_, list, &n, kMaxCancelled);
       return ok;
     }, &err);
     if (!ok) return;  // keep the last good list
-    memcpy(cancelled_, ctx.list, sizeof cancelled_);
-    numCancelled_ = ctx.n;
+    memcpy(cancelled_, list, sizeof cancelled_);
+    numCancelled_ = n;
   }
 
   static const int kMaxCancelled = 12;
   NjtSession gtfs_;
+  NoteList notes_;
   Cancellation cancelled_[kMaxCancelled];
   int numCancelled_ = 0;
   time_t alertsAt_ = 0;
@@ -332,8 +402,47 @@ class MbtaRail : public TimetableRail {
       return m.ok;
     });
     if (status != 200 && !res.error) res.error = status < 0 ? "network error" : "HTTP error";
+    if (notes_.due(300)) updateNotes(r, q, c, f);
     return res;
   }
+  int serviceNotes(const ServiceNote** out) const override { return notes_.get(out); }
+  void forget() override { notes_ = NoteList(); }
+
+ private:
+  // The MBTA's alerts for the rider's line (or every line through the
+  // station), every 5 minutes.
+  void updateNotes(const Resolved& r, const Query& q, const CredValues& c, Fetcher& f) {
+    notes_.fetchedAt = providerNow();
+    char routes[160] = "";
+    for (int l = 0; l < r.net->numLines; l++) {
+      if (r.line >= 0 ? l != r.line : !((r.net->stations[r.station].lines >> l) & 1)) continue;
+      size_t len = strlen(routes);
+      snprintf(routes + len, sizeof routes - len, "%s%s", len ? "," : "", r.net->lines[l].id);
+    }
+    for (char* p = routes; *p; p++)
+      if (*p == '|') *p = ',';
+    char line[28];
+    if (r.line >= 0) snprintf(line, sizeof line, "%s line", r.net->lines[r.line].name);
+    else snprintf(line, sizeof line, "%s", r.net->name);
+    HttpRequest req;
+    if (!mbtaAlertsUrl(routes, req.url, sizeof req.url)) return;
+    if (c[0][0]) {
+      req.headerName = "x-api-key";
+      req.headerValue = c[0];
+    }
+    ServiceNote list[NoteList::kCap];
+    const char* err = nullptr;
+    int got = -1;
+    f.fetch(req, [&](ByteSource& body, int) {
+      got = parseMbtaAlerts(body, routes, q.stop, line, list, NoteList::kCap, &err);
+      return got >= 0;
+    });
+    if (got < 0) return;
+    memcpy(notes_.list, list, sizeof list);
+    notes_.n = got;
+    notes_.goodAt = providerNow();
+  }
+  NoteList notes_;
 };
 
 }  // namespace
@@ -350,11 +459,13 @@ bool readBody(ByteSource& src, char* buf, size_t cap) {
 }
 
 Provider& metroNorthProvider() {
-  static MtaRail p("mnr", "Metro-North", "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/mnr%2Fgtfs-mnr");
+  static MtaRail p("mnr", "Metro-North", "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/mnr%2Fgtfs-mnr",
+                   "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fmnr-alerts");
   return p;
 }
 Provider& lirrProvider() {
-  static MtaRail p("lirr", "Long Island Rail Road", "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/lirr%2Fgtfs-lirr");
+  static MtaRail p("lirr", "Long Island Rail Road", "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/lirr%2Fgtfs-lirr",
+                   "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Flirr-alerts");
   return p;
 }
 Provider& njTransitProvider() {

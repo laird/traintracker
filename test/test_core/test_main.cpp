@@ -1,5 +1,6 @@
 // Core: GTFS-realtime decoding, timetables, settings, colors, downloaded timetables.
 #include "../helpers/helpers.h"
+#include "service_notes.h"
 #include "mbta_v3.h"
 #include "netblob.h"
 #include "settings.h"
@@ -30,11 +31,15 @@ void test_synthetic_feed() {
   TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
   TEST_ASSERT_EQUAL_UINT64(1700000000, r.feedTimestamp);
   TEST_ASSERT_EQUAL(9, r.tripsSeen);
-  TEST_ASSERT_EQUAL(4, r.matched);  // SB1, SB0, SB2, UNK
-  TEST_ASSERT_EQUAL(3, n);
+  TEST_ASSERT_EQUAL(5, r.matched);  // SB1, SB0, SB2, UNK, and CAN (marked)
+  TEST_ASSERT_EQUAL(4, n);
   TEST_ASSERT_EQUAL_STRING("SB2", out[0].trip);
   TEST_ASSERT_EQUAL_STRING("SB1", out[1].trip);
   TEST_ASSERT_EQUAL_STRING("UNK", out[2].trip);
+  // The canceled trip is kept, marked, so the screen can say it's cancelled.
+  TEST_ASSERT_EQUAL_STRING("CAN", out[3].trip);
+  TEST_ASSERT_TRUE(out[3].cancelled);
+  for (int i = 0; i < 3; i++) TEST_ASSERT_FALSE(out[i].cancelled);
   TEST_ASSERT_EQUAL_INT64(4000, out[1].arr);
   TEST_ASSERT_EQUAL_STRING("Grand Central", stationName(mnr(), out[1].term));
   TEST_ASSERT_EQUAL_STRING("GCT", out[1].dest);
@@ -54,7 +59,7 @@ void test_synthetic_feed() {
   n = 0;
   MemorySource src3(f.b.data(), f.b.size());
   parseGtfsRt(src3, f.b.size(), resolve(query("mnr", "25", "", true)), 1000, out, &n, 8);
-  TEST_ASSERT_EQUAL(4, n);
+  TEST_ASSERT_EQUAL(5, n);  // (with the marked cancelled one)
 }
 
 void test_direction_id_wins() {
@@ -488,6 +493,39 @@ void test_late_threshold() {
   TEST_ASSERT_EQUAL(3, d.lateMinutes());
 }
 
+void test_service_note_text() {
+  ServiceNote n;
+  TEST_ASSERT_TRUE(noteFromText("Buses replace trains between Southeast and Wassaic", &n));
+  TEST_ASSERT_EQUAL_STRING("Buses", n.title);
+  TEST_ASSERT_TRUE(noteFromText("NEC trains are subject to 15 minute delays due to Amtrak signal problems.", &n));
+  TEST_ASSERT_EQUAL_STRING("Delays", n.title);
+  TEST_ASSERT_EQUAL_STRING("NEC trains are subject to 15 minute delays due to Amtrak signal problems", n.text);
+  TEST_ASSERT_TRUE(noteFromText("Westbound trains skip Elmont-UBS Arena, Queens Village, and Hollis", &n));
+  TEST_ASSERT_EQUAL_STRING("Skipped stops", n.title);
+  TEST_ASSERT_TRUE(noteFromText("Service is suspended between Croton-Harmon and Poughkeepsie", &n));
+  TEST_ASSERT_EQUAL(5, n.priority);
+  // Not news to act on, or about one train only.
+  TEST_ASSERT_FALSE(noteFromText("Extra Shoppers Special trains are running between New Haven and Grand Central", &n));
+  TEST_ASSERT_FALSE(noteFromText("The Hudson, Harlem, and New Haven Lines run on a Friday schedule", &n));
+  TEST_ASSERT_FALSE(noteFromText("The elevator at Yonkers is out of service", &n));
+  TEST_ASSERT_FALSE(noteFromText("Lowell Line Train 3039 (8:45 PM from North Station) is operating 1 hour late", &n));
+  // Long texts are cut at a word, with "...".
+  char out[24];
+  shortenText(out, sizeof out, "No service between Brixton and Victoria due to a signal failure");
+  TEST_ASSERT_EQUAL_STRING("No service between...", out);
+  // In priority order, without duplicates.
+  ServiceNote list[3];
+  int k = 0;
+  ServiceNote a, b;
+  noteFromText("Trains are subject to delays", &a);
+  noteFromText("Service is suspended", &b);
+  addNote(list, &k, 3, a);
+  addNote(list, &k, 3, b);
+  addNote(list, &k, 3, a);
+  TEST_ASSERT_EQUAL(2, k);
+  TEST_ASSERT_EQUAL_STRING("Suspended", list[0].title);
+}
+
 void setUp() {}
 void tearDown() {}
 
@@ -516,5 +554,6 @@ int main() {
   RUN_TEST(test_wifi_qr_text);
   RUN_TEST(test_colors);
   RUN_TEST(test_late_threshold);
+  RUN_TEST(test_service_note_text);
   return UNITY_END();
 }

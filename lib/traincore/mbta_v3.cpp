@@ -1,6 +1,9 @@
 #include "mbta_v3.h"
 
+#include "service_notes.h"
+
 #include <ArduinoJson.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -151,12 +154,15 @@ MbtaResult parseMbtaPredictions(ByteSource& src, const NetData* net, int line, i
     res.predictions++;
     JsonObjectConst a = p["attributes"];
     const char* depStr = a["departure_time"];
-    if (!depStr) continue;  // arrival only: the train ends here
     const char* rel = a["schedule_relationship"] | "";
     const char* status = a["status"] | "";
-    if (!strcmp(rel, "CANCELLED") || !strcmp(rel, "SKIPPED") || !strcmp(status, "Departed") ||
-        !strncmp(status, "Cancel", 6))
-      continue;
+    if (!strcmp(status, "Departed")) continue;
+    // Cancelled, or not stopping here: no predicted time, but the schedule
+    // says when it would have left. Kept, marked, for the screen to explain.
+    bool called = !strcmp(rel, "CANCELLED") || !strcmp(rel, "SKIPPED") || !strncmp(status, "Cancel", 6);
+    JsonObjectConst schedule = included("schedule", p["relationships"]["schedule"]["data"]["id"]);
+    if (called && !depStr) depStr = schedule["departure_time"];
+    if (!depStr) continue;  // arrival only: the train ends here
     if (wantDirection >= 0 && !a["direction_id"].isNull() && (int)a["direction_id"] != wantDirection) continue;
 
     Departure d;
@@ -168,7 +174,8 @@ MbtaResult parseMbtaPredictions(ByteSource& src, const NetData* net, int line, i
     bool dup = false;  // a trip can be listed once per route it belongs to
     for (int i = 0; i < *n && !dup; i++) dup = out[i].live && !strcmp(out[i].trip, d.trip);
     if (dup) continue;
-    copyStr(d.status, sizeof d.status, status);
+    copyStr(d.status, sizeof d.status, !strcmp(rel, "SKIPPED") ? "Skips this stop" : status);
+    d.cancelled = called;
     const char* routeId = p["relationships"]["route"]["data"]["id"] | "";
     if (!net && strlen(routeId) < sizeof d.routeLabel) copyStr(d.routeLabel, sizeof d.routeLabel, routeId);  // "1", "SL1"
     if (net) {
@@ -176,9 +183,8 @@ MbtaResult parseMbtaPredictions(ByteSource& src, const NetData* net, int line, i
       if (line >= 0 && d.line != line) continue;
     }
 
-    JsonObjectConst sched = included("schedule", p["relationships"]["schedule"]["data"]["id"]);
-    int64_t schedDep = parseIso8601(sched["departure_time"] | (const char*)nullptr);
-    if (schedDep) d.delaySec = (int32_t)(d.dep - schedDep);
+    int64_t schedDep = parseIso8601(schedule["departure_time"] | (const char*)nullptr);
+    if (schedDep && !called) d.delaySec = (int32_t)(d.dep - schedDep);
 
     JsonObjectConst stop = included("stop", p["relationships"]["stop"]["data"]["id"]);
     copyStr(d.track, sizeof d.track, stop["platform_code"] | "");
@@ -195,4 +201,94 @@ MbtaResult parseMbtaPredictions(ByteSource& src, const NetData* net, int line, i
   }
   res.ok = true;
   return res;
+}
+
+bool mbtaAlertsUrl(const char* routes, char* out, size_t cap) {
+  int n = snprintf(out, cap,
+                   "https://api-v3.mbta.com/alerts?filter%%5Broute%%5D=%s&filter%%5Bdatetime%%5D=NOW"
+                   "&fields%%5Balert%%5D=effect,severity,short_header,header,informed_entity",
+                   routes);
+  return n > 0 && (size_t)n < cap;
+}
+
+namespace {
+// MBTA alert effects riders need before leaving: title and priority; the
+// rest (elevators, parking, notices ...) are left out.
+struct Effect {
+  const char* name;
+  const char* title;
+  int priority;
+  bool stopOnly;  // matters only at the stops it names
+};
+const Effect kEffects[] = {
+    {"SUSPENSION", "Suspended", 5, false},     {"SHUTTLE", "Buses", 4, false},
+    {"CANCELLATION", "Cancellations", 4, false}, {"STATION_CLOSURE", "Closed", 4, true},
+    {"STOP_CLOSURE", "Stop closed", 4, true},  {"DELAY", "Delays", 3, false},
+    {"DETOUR", "Detour", 3, false},            {"SNOW_ROUTE", "Snow route", 3, false},
+    {"STOP_MOVE", "Stop moved", 3, true},      {"SERVICE_CHANGE", "Service change", 2, false},
+    {"TRACK_CHANGE", "Track change", 2, true},
+};
+
+bool inList(const char* list, const char* id) {  // id in a comma-separated list
+  size_t n = strlen(id);
+  for (const char* p = list; p && *p;) {
+    const char* comma = strchr(p, ',');
+    size_t len = comma ? (size_t)(comma - p) : strlen(p);
+    if (len == n && !strncmp(p, id, n)) return true;
+    p = comma ? comma + 1 : nullptr;
+  }
+  return false;
+}
+}  // namespace
+
+int parseMbtaAlerts(ByteSource& src, const char* routes, const char* stop, const char* line, ServiceNote* out,
+                    int cap, const char** error) {
+  JsonDocument filter;
+  JsonObject fa = filter["data"].add<JsonObject>()["attributes"].to<JsonObject>();
+  for (const char* k : {"effect", "severity", "short_header", "header"}) fa[k] = true;
+  JsonObject fe = fa["informed_entity"].add<JsonObject>();
+  fe["route"] = true;
+  fe["stop"] = true;
+  filter["errors"] = true;
+  JsonDocument doc;
+  JsonByteReader reader{src};
+  if (deserializeJson(doc, reader, DeserializationOption::Filter(filter)) || !doc["data"].is<JsonArrayConst>()) {
+    *error = "bad reply";
+    return -1;
+  }
+  int n = 0;
+  for (JsonObjectConst al : doc["data"].as<JsonArrayConst>()) {
+    JsonObjectConst a = al["attributes"];
+    const Effect* e = nullptr;
+    for (const Effect& x : kEffects)
+      if (!strcmp(x.name, a["effect"] | "")) e = &x;
+    if (!e) continue;
+    int severity = a["severity"] | 0;
+    // Which of its entities are about our routes, and are any about our stop?
+    bool route = false, atStop = false, anyStop = false;
+    for (JsonObjectConst ent : a["informed_entity"].as<JsonArrayConst>()) {
+      const char* r = ent["route"] | "";
+      if (*r && !inList(routes, r)) continue;
+      route = true;
+      const char* s = ent["stop"] | "";
+      if (*s) {
+        anyStop = true;
+        if (!strcmp(s, stop)) atStop = true;
+      }
+    }
+    if (!route) continue;
+    if ((e->stopOnly || anyStop) && !atStop) continue;  // elsewhere on the line
+    if (severity < 3 && !atStop) continue;              // minor, and not here
+    const char* text = a["short_header"] | "";
+    if (!*text) text = a["header"] | "";
+    // One train running late or cancelled: the predictions show that train.
+    if ((!strcmp(e->name, "DELAY") || !strcmp(e->name, "CANCELLATION")) && strstr(text, "Train ")) continue;
+    ServiceNote note;
+    snprintf(note.title, sizeof note.title, "%s", e->title);
+    snprintf(note.line, sizeof note.line, "%s", line);
+    shortenText(note.text, sizeof note.text, text);
+    note.priority = e->priority;
+    addNote(out, &n, cap, note);
+  }
+  return n;
 }
