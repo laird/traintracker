@@ -53,6 +53,12 @@ time_t (*gClock)() = nullptr;
 time_t providerNow() { return gClock ? gClock() : time(nullptr); }
 void setProviderClock(time_t (*clock)()) { gClock = clock; }
 
+namespace {
+ProviderStore* gStore = nullptr;
+}
+void setProviderStore(ProviderStore* store) { gStore = store; }
+ProviderStore* providerStore() { return gStore; }
+
 void urlEncode(const char* s, char* out, size_t cap) {
   static const char kHex[] = "0123456789ABCDEF";
   size_t n = 0;

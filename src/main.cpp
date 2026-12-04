@@ -294,6 +294,7 @@ void setup() {
   displayLogo("Train Tracker");
   uint32_t logoShown = millis();
   loadSettings(gSettings);
+  setProviderStore(&nvsProviderStore());  // e.g. NJ Transit's token survives restarts
   otaBegin();         // new firmware? it stays on probation until it gets online
   timetablesBegin();  // downloaded timetables, kept in flash across power-off
   resolveStop();

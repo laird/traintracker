@@ -2,6 +2,8 @@
 
 #include <Preferences.h>
 
+#include "provider.h"
+
 namespace {
 const char* kNs = "traintracker";
 }
@@ -52,4 +54,28 @@ void saveSettings(const Settings& s) {
   p.putUChar("getReady", s.timing.getReady);
   p.putUChar("lateRing", s.timing.lateRing);
   p.end();
+}
+
+namespace {
+class NvsProviderStore : public ProviderStore {
+ public:
+  bool get(const char* key, char* out, size_t cap) override {
+    Preferences p;
+    if (!p.begin("provider", true)) return false;
+    bool ok = p.isKey(key) && p.getString(key, out, cap) > 0;
+    p.end();
+    return ok;
+  }
+  void put(const char* key, const char* value) override {
+    Preferences p;
+    p.begin("provider", false);
+    p.putString(key, value);
+    p.end();
+  }
+};
+}  // namespace
+
+ProviderStore& nvsProviderStore() {
+  static NvsProviderStore s;
+  return s;
 }

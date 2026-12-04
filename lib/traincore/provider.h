@@ -119,7 +119,21 @@ class Provider {
   // Fetch live departures for q at or after notBefore into out (sorted, <= cap).
   virtual LiveResult live(const Query& q, const CredValues& creds, Fetcher& f, int64_t notBefore, Departure* out,
                           int* n, int cap) = 0;
+  // Drop what's held in memory (a login token), as a restart would. Tests use it.
+  virtual void forget() {}
 };
+
+// Small values a provider keeps across restarts, such as an API token and a
+// count of recent logins. The device keeps them in flash (NVS); keys are at
+// most 15 characters. Without a store (nullptr) nothing is kept.
+class ProviderStore {
+ public:
+  virtual ~ProviderStore() {}
+  virtual bool get(const char* key, char* out, size_t cap) = 0;  // false if absent
+  virtual void put(const char* key, const char* value) = 0;
+};
+void setProviderStore(ProviderStore* store);
+ProviderStore* providerStore();
 
 int numCities();
 const City& cityAt(int i);

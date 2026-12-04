@@ -2,6 +2,7 @@
 // GTFS-realtime), NJ Transit (RailData GTFS-realtime, user login) and MBTA
 // Commuter Rail (V3 API).
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
@@ -145,7 +146,7 @@ class MtaRail : public TimetableRail {
 
 // NJ Transit: each user's own RailData login (their terms forbid sharing one).
 const CredField kNjtFields[] = {
-    {"njtUser", "NJ Transit API user name", false, true},
+    {"njtUser", "NJ Transit API user ID (not your email)", false, true},
     {"njtPass", "NJ Transit API password", true, true},
 };
 
@@ -165,6 +166,8 @@ class NjTransit : public TimetableRail {
       res.error = "no login";
       return res;
     }
+    if (!token_[0]) restore();
+    checkAccount(c);
     if (!token_[0] && !login(c, f, &res.error)) return res;
     static char body[300];
     const char* names[] = {"token"};
@@ -177,25 +180,50 @@ class NjTransit : public TimetableRail {
     req.bodyLen = njtMultipart(body, sizeof body, names, values, 1);
     res = fetchGtfsRt(f, req, q, notBefore, out, n, cap);
     // NJ Transit answers an expired or unknown token with HTTP 500 and
-    // {"errorMessage":"Invalid token."}: log in again next time. Anything else
-    // (no connection, a busy server) keeps the token, since logins are limited.
+    // {"errorMessage":"Invalid token."}: log in again (when allowed). Anything
+    // else (no connection, a busy server) keeps the token: logins are scarce.
     if (res.httpStatus == 500 || res.httpStatus == 401 || res.httpStatus == 403) {
-      token_[0] = 0;
+      setToken("");
       res.error = "token expired";
     }
     return res;
   }
 
+  void forget() override {
+    token_[0] = 0;
+    restored_ = false;
+    account_ = 0;
+    numLogins_ = 0;
+    fails_ = 0;
+  }
+
+  // NJ Transit allows 10 token requests a day per account (shared with its
+  // isValidToken call). The tracker uses at most this many in any 24 hours,
+  // leaving the rest for the account holder.
+  static const int kMaxLoginsPerDay = 6;
+
  private:
-  // Exchange the login for a token. NJ Transit limits token requests, so at
-  // most one every 10 minutes; the token is reused until it stops working.
+  // Exchange the login for a token, within the limits: at most
+  // kMaxLoginsPerDay in any 24 hours, at least 10 minutes apart, and after
+  // failed logins 20, 40, 80 ... minutes apart (up to 6 hours). The token and
+  // the login history are kept across restarts (ProviderStore), so restarts,
+  // updates and power cuts don't use up logins.
   bool login(const CredValues& c, Fetcher& f, const char** error) {
     time_t now = providerNow();
-    if (lastLogin_ && now - lastLogin_ < 600) {
+    int recent = 0;
+    for (int i = 0; i < numLogins_; i++) recent += now - logins_[i] < 86400;
+    if (recent >= kMaxLoginsPerDay) {
+      *error = "login limit";
+      return false;
+    }
+    time_t wait = 600;
+    for (int i = 0; i < fails_ && wait < 6 * 3600; i++) wait *= 2;
+    if (wait > 6 * 3600) wait = 6 * 3600;
+    if (numLogins_ && now - logins_[numLogins_ - 1] < wait) {
       *error = "login wait";
       return false;
     }
-    lastLogin_ = now ? now : 1;
+    recordLogin(now ? now : 1);
     static char body[400];
     const char* names[] = {"username", "password"};
     const char* values[] = {c[0], c[1]};
@@ -210,21 +238,101 @@ class NjTransit : public TimetableRail {
       return false;
     }
     bool ok = false;
+    char token[sizeof token_] = "";
     int status = f.fetch(req, [&](ByteSource& src, int) {
       static char reply[512];
       if (!readBody(src, reply, sizeof reply)) {
         *error = "bad reply";
         return false;
       }
-      ok = parseNjtToken(reply, token_, sizeof token_, error);
+      ok = parseNjtToken(reply, token, sizeof token, error);
       return ok;
     });
-    if (status != 200 && !*error) *error = "login HTTP error";
+    // HTTP 500 "Missing user account": usually the email given instead of the user ID.
+    if (status == 500 && !*error) *error = "unknown user ID";
+    else if (status != 200 && !*error) *error = "login HTTP error";
+    fails_ = ok ? 0 : fails_ + 1;
+    saveHistory();
+    if (ok) setToken(token);
     return ok;
   }
 
+  // A different user ID or password (fixed on the setup page): start afresh,
+  // without waiting out the old login's failures. Kept as a hash, not the login.
+  void checkAccount(const CredValues& c) {
+    uint32_t h = 2166136261u;
+    for (int k = 0; k < 2; k++)
+      for (const char* p = c[k]; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+    if (h == account_) return;
+    bool known = account_ != 0;
+    account_ = h;
+    char stored[12] = "", now[12];
+    snprintf(now, sizeof now, "%08lx", (unsigned long)h);
+    ProviderStore* s = providerStore();
+    if (s) s->get("njtAccount", stored, sizeof stored);
+    if (!strcmp(stored, now) || (!known && !s)) return;
+    if (s && !stored[0] && !known) {  // first run with a store: just remember it
+      s->put("njtAccount", now);
+      return;
+    }
+    setToken("");
+    fails_ = 0;
+    if (s) s->put("njtAccount", now);
+    saveHistory();
+  }
+
+  void setToken(const char* t) {
+    snprintf(token_, sizeof token_, "%s", t);
+    if (ProviderStore* s = providerStore()) s->put("njtToken", t);
+  }
+
+  // After a restart: the token and login history from flash.
+  void restore() {
+    if (restored_) return;
+    restored_ = true;
+    ProviderStore* s = providerStore();
+    if (!s) return;
+    s->get("njtToken", token_, sizeof token_);
+    char h[120] = "";
+    if (!s->get("njtLogins", h, sizeof h)) return;
+    // "fails t1 t2 ...": consecutive failures, then recent login times.
+    const char* p = h;
+    char* end;
+    fails_ = (int)strtol(p, &end, 10);
+    p = end;
+    numLogins_ = 0;
+    while (numLogins_ < kMaxLoginsPerDay) {
+      long long t = strtoll(p, &end, 10);
+      if (end == p) break;
+      logins_[numLogins_++] = (time_t)t;
+      p = end;
+    }
+  }
+
+  void recordLogin(time_t t) {
+    if (numLogins_ == kMaxLoginsPerDay) {
+      memmove(logins_, logins_ + 1, sizeof logins_[0] * (kMaxLoginsPerDay - 1));
+      numLogins_--;
+    }
+    logins_[numLogins_++] = t;
+  }
+
+  void saveHistory() {
+    ProviderStore* s = providerStore();
+    if (!s) return;
+    char h[120];
+    int n = snprintf(h, sizeof h, "%d", fails_);
+    for (int i = 0; i < numLogins_ && n < (int)sizeof h; i++)
+      n += snprintf(h + n, sizeof h - n, " %lld", (long long)logins_[i]);
+    s->put("njtLogins", h);
+  }
+
   char token_[160] = "";
-  time_t lastLogin_ = 0;
+  bool restored_ = false;
+  time_t logins_[kMaxLoginsPerDay] = {};
+  int numLogins_ = 0;
+  int fails_ = 0;  // failed logins in a row
+  uint32_t account_ = 0;  // hash of the login in use
 };
 
 // MBTA: optional free API key (lifts the 20 requests/minute keyless limit).

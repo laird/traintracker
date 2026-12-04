@@ -169,10 +169,10 @@ GMT/BST in London.
 ![Other railroads](docs/round-railroads.png)
 
 \*NJ Transit gives live data only to registered developers. Register for
-free at [developer.njtransit.com](https://developer.njtransit.com/), then
-enter your user name and password on the setup page; the fields appear only
-when an NJ Transit station is picked. Without them NJ Transit runs on its
-timetable. The MBTA and TfL work without keys; free keys can be added on
+free at [developer.njtransit.com](https://developer.njtransit.com/) and
+subscribe to RailData. Then enter your **user ID** (not your email address)
+and password on the setup page; the fields appear only when an NJ Transit
+station is picked. Without them NJ Transit runs on its timetable. The MBTA and TfL work without keys; free keys can be added on
 the setup page for higher rate limits.
 
 **How many cities can it support?** There is no fixed limit in the
@@ -401,8 +401,18 @@ fonts/                the free look-alike typefaces, with their licences
     each. They are decoded as they stream in, including the MTA's own
     extension for track and train status.
   * **NJ Transit:** its RailData API, which also returns GTFS-realtime. The
-    tracker logs in with your account, reuses the token, and logs in again
-    at most every 10 minutes.
+    tracker logs in with your account to get a token and uses that token
+    for each request.
+    * **Login limit:** NJ Transit allows 10 token requests a day per
+      account. The tracker uses at most 6 in any 24 hours, leaving the rest
+      for you.
+    * **Restarts:** the token is kept in flash, so restarts and updates
+      don't use logins.
+    * **Rejected token:** it logs in again only when NJ Transit rejects the
+      token (HTTP 500 "Invalid token."), at least 10 minutes apart.
+    * **Failed logins:** it waits longer after each one (20, 40, 80
+      minutes, up to 6 hours), and starts afresh when you change the login.
+    * **While it can't log in:** the timetable is used.
   * **MBTA:** the V3 API's predictions for your stop and route only, a few
     KB of JSON.
   * **TfL:** the Unified API's arrivals for your stop and line.

@@ -1,4 +1,6 @@
 // NJ Transit provider: RailData login/token, GTFS-realtime, timetable search.
+#include <map>
+
 #include "../helpers/helpers.h"
 #include "../helpers/provider_checks.h"
 #include "njt.h"
@@ -76,26 +78,45 @@ void test_njt_credentials() {
   TEST_ASSERT_EQUAL(0, (int)fetch.urls.size());  // no login attempted without credentials
 }
 
-// One sequence: NJT's token is provider state, and logins are rate limited.
+// Kept across "restarts" (the device keeps these in flash).
+struct MemoryStore : ProviderStore {
+  std::map<std::string, std::string> kv;
+  bool get(const char* k, char* out, size_t cap) override {
+    auto it = kv.find(k);
+    if (it == kv.end()) return false;
+    snprintf(out, cap, "%s", it->second.c_str());
+    return true;
+  }
+  void put(const char* k, const char* v) override { kv[k] = v; }
+};
+static MemoryStore gStore;
+
+static const char* kTokenOk = R"({"Authenticated":"True","UserToken":"tok-123"})";
+static const char* kTokenRefused = R"({"Authenticated":"False","UserToken":""})";  // as recorded 2026-12-04
+static const char* kInvalidToken = R"({"errorMessage":"Invalid token."})";       // HTTP 500, as recorded
+
+// One sequence: NJT's token is provider state, and logins are scarce
+// (NJ Transit allows 10 a day per account).
 void test_njt_token_lifecycle() {
   Provider& njt = *providerByKey("njt");
+  setProviderStore(&gStore);
   Pb trips = feed({entity("NY1", {stu("125", 1000), stu("105", 4000)}, 0, "9", 0)});
   Departure out[4];
   int n;
 
   // 1. Login refused: error, no trips request.
   MockFetcher refused;
-  refused.on("getToken", text(R"({"Authenticated":"False","UserToken":""})"));  // as recorded 2026-12-04
+  refused.on("getToken", text(kTokenRefused));
   n = 0;
   LiveResult r = njt.live(query("njt", "125", "9"), login(), refused, 0, out, &n, 4);
   TEST_ASSERT_FALSE(r.ok);
   TEST_ASSERT_EQUAL_STRING("login refused", r.error);
   TEST_ASSERT_EQUAL(0, refused.count("getTripUpdates"));
 
-  // 2. Within 10 minutes: no new login attempt (NJ Transit rate-limits tokens).
-  gNow += 60;
+  // 2. After a failure, the next try waits 20 minutes (then 40, 80 ...).
+  gNow += 15 * 60;
   MockFetcher f;
-  f.on("getToken", text(R"({"Authenticated":"True","UserToken":"tok-123"})"));
+  f.on("getToken", text(kTokenOk));
   f.on("getTripUpdates", trips.b);
   n = 0;
   r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
@@ -104,7 +125,7 @@ void test_njt_token_lifecycle() {
   TEST_ASSERT_EQUAL(0, (int)f.urls.size());
 
   // 3. Later: logs in, fetches, and the login form carried the credentials.
-  gNow += 600;
+  gNow += 6 * 60;
   n = 0;
   r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
   TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
@@ -120,10 +141,16 @@ void test_njt_token_lifecycle() {
   TEST_ASSERT_EQUAL(1, f.count("getToken"));
   TEST_ASSERT_EQUAL(2, f.count("getTripUpdates"));
 
-  // 5. Network trouble or a busy server: the token is kept (no new login).
+  // 5. A restart (power cut, update): the stored token is used, no new login.
+  njt.forget();
+  n = 0;
+  r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
+  TEST_ASSERT_TRUE(r.ok);
+  TEST_ASSERT_EQUAL(1, f.count("getToken"));
+
+  // 6. Network trouble or a busy server: the token is kept.
   MockFetcher flaky;
   flaky.on("getTripUpdates", {}, -1);
-  n = 0;
   r = njt.live(query("njt", "125", "9"), login(), flaky, 0, out, &n, 4);
   TEST_ASSERT_FALSE(r.ok);
   flaky.routes.clear();
@@ -131,23 +158,64 @@ void test_njt_token_lifecycle() {
   r = njt.live(query("njt", "125", "9"), login(), flaky, 0, out, &n, 4);
   TEST_ASSERT_FALSE(r.ok);
   TEST_ASSERT_EQUAL(0, flaky.count("getToken"));
-  n = 0;
-  r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
-  TEST_ASSERT_TRUE(r.ok);
-  TEST_ASSERT_EQUAL(1, f.count("getToken"));
 
-  // 6. Token rejected, exactly as NJ Transit does it (recorded 2026-12-04):
-  //    HTTP 500 {"errorMessage":"Invalid token."}. Dropped; log in again next time.
+  // 7. Token rejected, as NJ Transit does it: dropped (also from flash); a new
+  //    login 10 minutes after the last one.
   MockFetcher expired;
-  expired.on("getTripUpdates", text(R"({"errorMessage":"Invalid token."})"), 500);
-  n = 0;
+  expired.on("getTripUpdates", text(kInvalidToken), 500);
   r = njt.live(query("njt", "125", "9"), login(), expired, 0, out, &n, 4);
   TEST_ASSERT_FALSE(r.ok);
   TEST_ASSERT_EQUAL_STRING("token expired", r.error);
+  TEST_ASSERT_EQUAL_STRING("", gStore.kv["njtToken"].c_str());
   gNow += 601;
+  n = 0;
   r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
   TEST_ASSERT_TRUE(r.ok);
   TEST_ASSERT_EQUAL(2, f.count("getToken"));
+}
+
+// However often tokens are rejected, and across restarts, the tracker never
+// asks for more than 6 tokens in 24 hours (NJ Transit's limit is 10 a day).
+void test_njt_daily_login_limit() {
+  Provider& njt = *providerByKey("njt");
+  setProviderStore(&gStore);
+  gNow += 2 * 86400;  // a fresh day
+  MockFetcher f;
+  f.on("getToken", text(kTokenOk));
+  f.on("getTripUpdates", text(kInvalidToken), 500);  // every token "expires" at once
+  Departure out[4];
+  int n = 0;
+  const char* lastError = "";
+  for (int minute = 0; minute < 24 * 60; minute++, gNow += 60) {
+    if (minute % 97 == 0) njt.forget();  // restarts don't reset the count
+    LiveResult r = njt.live(query("njt", "125", "9"), login(), f, 0, out, &n, 4);
+    lastError = r.error ? r.error : "";
+  }
+  TEST_ASSERT_EQUAL(6, f.count("getToken"));
+  TEST_ASSERT_EQUAL_STRING("login limit", lastError);
+
+  // Wrong user ID (the email address): NJ Transit's HTTP 500, said plainly;
+  // and the failures back off.
+  gNow += 2 * 86400;
+  MockFetcher wrongUser;
+  wrongUser.on("getToken", text(R"({"errorMessage":"Missing user account."})"), 500);
+  LiveResult r = njt.live(query("njt", "125", "9"), login(), wrongUser, 0, out, &n, 4);
+  TEST_ASSERT_EQUAL_STRING("unknown user ID", r.error);
+  for (int minute = 0; minute < 120; minute++, gNow += 60)
+    njt.live(query("njt", "125", "9"), login(), wrongUser, 0, out, &n, 4);
+  TEST_ASSERT_EQUAL(3, wrongUser.count("getToken"));  // at 0, +20 and +60 minutes
+
+  // Fixed on the setup page (the user ID instead of the email): tried right away.
+  CredValues fixed;
+  fixed.v[0] = "LAIRD";
+  fixed.v[1] = "pw";
+  MockFetcher good;
+  good.on("getToken", text(kTokenOk));
+  good.on("getTripUpdates", feed({entity("NY1", {stu("125", 1000), stu("105", 4000)}, 0, "9", 0)}).b);
+  r = njt.live(query("njt", "125", "9"), fixed, good, 0, out, &n, 4);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error ? r.error : "");
+  TEST_ASSERT_EQUAL(1, good.count("getToken"));
+  setProviderStore(nullptr);
 }
 
 void test_njt_search_and_directions() {
@@ -178,6 +246,7 @@ int main() {
   RUN_TEST(test_njt_feed);
   RUN_TEST(test_njt_credentials);
   RUN_TEST(test_njt_token_lifecycle);
+  RUN_TEST(test_njt_daily_login_limit);
   RUN_TEST(test_njt_search_and_directions);
   RUN_TEST(test_njt_schedule);
   return UNITY_END();
