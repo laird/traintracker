@@ -148,38 +148,126 @@ void test_registry() {
   TEST_ASSERT_EQUAL_STRING("Oxford%20Circus%20%26%20co%2F1", enc);
 }
 
+// ---- date-independent schedule tests --------------------------------------
+// The three tests below used to pin calendar dates (2026-11-29/30). Every
+// weekly feed roll moved the timetable's first date past them, so they broke
+// again each time the feed was regenerated. They now find their dates in
+// whatever feed is compiled in, and cross-check one query against another
+// instead of hardcoding train times.
+
+// Local time for a YYYYMMDD date at h:mi.
+static time_t dateTime(uint32_t date, int h, int mi) {
+  return localTime((int)(date / 10000), (int)((date / 100) % 100), (int)(date % 100), h, mi);
+}
+
+// Calendar date (YYYYMMDD) of a time, in the test timezone.
+static uint32_t dateOf(time_t t) {
+  struct tm lt;
+  localtime_r(&t, &lt);
+  return (uint32_t)((lt.tm_year + 1900) * 10000 + (lt.tm_mon + 1) * 100 + lt.tm_mday);
+}
+
+static int dateWeekday(uint32_t date) {
+  time_t t = dateTime(date, 12, 0);
+  struct tm lt;
+  localtime_r(&t, &lt);
+  return lt.tm_wday;
+}
+
+// First date in the feed with the given weekday (0 = Sunday), 0 if none.
+static uint32_t firstDateWithWeekday(int wday) {
+  for (int i = 0; i < mnr().numDates; i++) {
+    uint32_t d = mnr().dates[i].date;
+    if (dateWeekday(d) == wday) return d;
+  }
+  return 0;
+}
+
+// First date after `date` in the feed with the given weekday, 0 if none.
+static uint32_t nextDateWithWeekday(uint32_t date, int wday) {
+  for (int i = 0; i < mnr().numDates; i++) {
+    uint32_t d = mnr().dates[i].date;
+    if (d > date && dateWeekday(d) == wday) return d;
+  }
+  return 0;
+}
+
 void test_schedule_sunday_morning() {
-  // Sunday 2026-11-29 09:11: next trains are 9:22, 9:53, 10:22 (matches the live feed that morning).
+  uint32_t sunday = firstDateWithWeekday(0);
+  TEST_ASSERT_NOT_EQUAL(0, sunday);
   Departure out[4];
   int n = 0;
-  ScheduleInfo info = addScheduled(irvingtonIn(), localTime(2026, 11, 29, 9, 11), out, &n, 4);
+  ScheduleInfo info = addScheduled(irvingtonIn(), dateTime(sunday, 9, 11), out, &n, 4);
   TEST_ASSERT_FALSE(info.pastEnd);
   TEST_ASSERT_EQUAL(4, n);
-  TEST_ASSERT_EQUAL_INT64(localTime(2026, 11, 29, 9, 22), out[0].dep);
-  TEST_ASSERT_EQUAL_INT64(localTime(2026, 11, 29, 9, 53), out[1].dep);
-  TEST_ASSERT_EQUAL_INT64(localTime(2026, 11, 29, 10, 22), out[2].dep);
-  TEST_ASSERT_EQUAL_STRING("GCT", out[0].dest);
-  TEST_ASSERT_FALSE(out[0].live);
+  for (int i = 0; i < n; i++) {
+    TEST_ASSERT_EQUAL(sunday, dateOf(out[i].dep));  // all on that Sunday
+    TEST_ASSERT_EQUAL_STRING("GCT", out[i].dest);
+    TEST_ASSERT_FALSE(out[i].live);  // scheduled, not live
+    if (i) TEST_ASSERT_GREATER_THAN_INT64(out[i - 1].dep, out[i].dep);  // sorted
+  }
+  // Cross-check: the first departure at/after 09:11 is the first one at/after
+  // 09:11 in the same Sunday's list, queried from 00:01.
+  Departure early[16];
+  int m = 0;
+  addScheduled(irvingtonIn(), dateTime(sunday, 0, 1), early, &m, 16);
+  TEST_ASSERT_GREATER_THAN(0, m);
+  time_t nineEleven = dateTime(sunday, 9, 11);
+  int k = 0;
+  while (k < m && early[k].dep < nineEleven) k++;
+  TEST_ASSERT_LESS_THAN(m, k);
+  TEST_ASSERT_EQUAL_INT64(early[k].dep, out[0].dep);
+  TEST_ASSERT_EQUAL_STRING(early[k].dest, out[0].dest);
 }
 
 void test_schedule_after_midnight() {
-  // 00:05 Monday: Sunday's 24:21 train (00:21 Monday) is still to come.
+  uint32_t sunday = firstDateWithWeekday(0);
+  uint32_t monday = nextDateWithWeekday(sunday, 1);
+  TEST_ASSERT_NOT_EQUAL(0, sunday);
+  TEST_ASSERT_NOT_EQUAL(0, monday);
   Departure out[2];
   int n = 0;
-  addScheduled(irvingtonIn(), localTime(2026, 11, 30, 0, 5), out, &n, 2);
+  addScheduled(irvingtonIn(), dateTime(monday, 0, 5), out, &n, 2);
   TEST_ASSERT_EQUAL(2, n);
-  TEST_ASSERT_EQUAL_INT64(localTime(2026, 11, 30, 0, 21), out[0].dep);
+  TEST_ASSERT_EQUAL(monday, dateOf(out[0].dep));  // past midnight, Sunday's service day
+  // Cross-check: the first departure at/after 00:05 Monday is the first one
+  // at/after 00:05 in Sunday's list, queried from Sunday 23:59 (the -1-day
+  // offset: Sunday's service runs past midnight).
+  Departure late[8];
+  int m = 0;
+  addScheduled(irvingtonIn(), dateTime(sunday, 23, 59), late, &m, 8);
+  TEST_ASSERT_GREATER_THAN(0, m);
+  time_t afterMidnight = dateTime(monday, 0, 5);
+  int k = 0;
+  while (k < m && late[k].dep < afterMidnight) k++;
+  TEST_ASSERT_LESS_THAN(m, k);
+  TEST_ASSERT_EQUAL_INT64(late[k].dep, out[0].dep);
+  TEST_ASSERT_EQUAL_STRING(late[k].dest, out[0].dest);
 }
 
 void test_schedule_late_evening_rolls_to_tomorrow() {
-  Departure out[3];
+  uint32_t wed = firstDateWithWeekday(3);  // a weekday inside the feed
+  uint32_t thu = nextDateWithWeekday(wed, 4);
+  TEST_ASSERT_NOT_EQUAL(0, wed);
+  TEST_ASSERT_NOT_EQUAL(0, thu);
+  Departure out[6];
   int n = 0;
-  addScheduled(irvingtonIn(), localTime(2026, 11, 30, 23, 59), out, &n, 3);
-  TEST_ASSERT_EQUAL(3, n);
-  struct tm lt;
-  time_t t = (time_t)out[2].dep;
-  localtime_r(&t, &lt);
-  TEST_ASSERT_EQUAL(1, lt.tm_mday);  // Dec 1st morning trains
+  addScheduled(irvingtonIn(), dateTime(wed, 23, 59), out, &n, 6);
+  TEST_ASSERT_GREATER_THAN(0, n);
+  for (int i = 1; i < n; i++) TEST_ASSERT_GREATER_THAN_INT64(out[i - 1].dep, out[i].dep);  // sorted
+  // The first result on the next calendar day is the first departure of a
+  // direct next-day 00:01 query (the +1-day offset at work).
+  time_t nextDayStart = dateTime(thu, 0, 1);
+  int k = 0;
+  while (k < n && out[k].dep < nextDayStart) k++;
+  TEST_ASSERT_LESS_THAN(n, k);  // at least one result falls on the next day
+  TEST_ASSERT_EQUAL(thu, dateOf(out[k].dep));
+  Departure next[2];
+  int m = 0;
+  addScheduled(irvingtonIn(), nextDayStart, next, &m, 2);
+  TEST_ASSERT_GREATER_THAN(0, m);
+  TEST_ASSERT_EQUAL_INT64(next[0].dep, out[k].dep);
+  TEST_ASSERT_EQUAL_STRING(next[0].dest, out[k].dest);
 }
 
 void test_schedule_past_end_uses_weekday() {
