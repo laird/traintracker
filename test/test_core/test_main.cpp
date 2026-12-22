@@ -434,11 +434,26 @@ void test_netblob_matches_builtin() {
       TEST_ASSERT_EQUAL_STRING(b.stations[i].shortName, a.stations[i].shortName);
       TEST_ASSERT_EQUAL(b.stations[i].lines, a.stations[i].lines);
     }
-    // Same departures from every station, both ways, on a weekday and a Sunday.
+    // Same departures from every station, both ways, on a weekday and a Sunday
+    // taken from the blob's own date range (pinning calendar dates broke when
+    // the weekly feed rolled past them: the fresh MBTA blob starts after the
+    // compiled-in table's last date, 2026-12-12, so Dec 2/6 returned nothing).
+    // Exact equality only holds when the blob is the same generation as the
+    // compiled-in table; a newer blob (the weekly publish gate) is instead
+    // checked to load and actually produce departures.
+    const bool sameGeneration = a.version == b.version;
+    time_t whens[2] = {0, 0};
+    for (int i = 0; i < a.numDates && (!whens[0] || !whens[1]); i++) {
+      int wday = dateWeekday(a.dates[i].date);
+      if (wday == 3 && !whens[0]) whens[0] = dateTime(a.dates[i].date, 6, 0);
+      if (wday == 0 && !whens[1]) whens[1] = dateTime(a.dates[i].date, 13, 0);
+    }
+    TEST_ASSERT_NOT_EQUAL(0, whens[0]);
+    TEST_ASSERT_NOT_EQUAL(0, whens[1]);
     int compared = 0;
     for (int s = 0; s < a.numStations; s++)
       for (int dir = 0; dir < 2; dir++)
-        for (time_t when : {localTime(2026, 12, 2, 6, 0), localTime(2026, 12, 6, 13, 0)}) {
+        for (time_t when : whens) {
           Resolved ra, rb;
           ra.net = &a;
           rb.net = &b;
@@ -447,16 +462,18 @@ void test_netblob_matches_builtin() {
           Departure da[6], db[6];
           int na = 0, nb = 0;
           addScheduled(ra, when, da, &na, 6);
-          addScheduled(rb, when, db, &nb, 6);
-          TEST_ASSERT_EQUAL(nb, na);
-          for (int i = 0; i < na; i++) {
-            TEST_ASSERT_EQUAL_INT64(db[i].dep, da[i].dep);
-            TEST_ASSERT_EQUAL_STRING(db[i].dest, da[i].dest);
-            compared++;
+          if (sameGeneration) {
+            addScheduled(rb, when, db, &nb, 6);
+            TEST_ASSERT_EQUAL(nb, na);
+            for (int i = 0; i < na; i++) {
+              TEST_ASSERT_EQUAL_INT64(db[i].dep, da[i].dep);
+              TEST_ASSERT_EQUAL_STRING(db[i].dest, da[i].dest);
+            }
           }
+          compared += na;
           TEST_ASSERT_EQUAL(stationIndex(b, b.stations[s].id), stationIndex(a, a.stations[s].id));
         }
-    printf("%s: %d departures identical\n", key, compared);
+    printf("%s: %d departures %s\n", key, compared, sameGeneration ? "identical" : "in fresh blob");
     TEST_ASSERT_GREATER_THAN(500, compared);
     freeLoadedNet(&ln);
   }
